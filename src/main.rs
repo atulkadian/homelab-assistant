@@ -4,8 +4,13 @@
 //! what happens to each message.
 
 mod apps;
+mod backups;
 mod config;
+mod docker;
+mod logs;
+mod network;
 mod power;
+mod redact;
 mod status;
 
 use std::{sync::Arc, time::Duration};
@@ -15,7 +20,10 @@ use teloxide::{
     RequestError,
     prelude::*,
     types::ParseMode,
-    utils::{command::BotCommands, html::escape},
+    utils::{
+        command::{BotCommands, ParseError},
+        html::escape,
+    },
 };
 use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
@@ -47,6 +55,17 @@ enum Command {
     Status,
     #[command(description = "what is running, stopped or failing")]
     Apps,
+    #[command(description = "the latest log lines of an app", parse_with = app_name)]
+    Logs(String),
+    #[command(description = "when each backup was last made")]
+    Backups,
+    #[command(description = "connection, signal, speed of response and data used")]
+    Network,
+}
+
+/// Everything after `/logs` is the app's name. It can be empty.
+fn app_name(text: String) -> Result<(String,), ParseError> {
+    Ok((text,))
 }
 
 #[tokio::main]
@@ -116,10 +135,13 @@ async fn answer_command(
     config: Arc<Config>,
 ) -> ResponseResult<()> {
     // Each branch gives a Result with the text, or with what went wrong.
-    let result = match command {
+    let result = match &command {
         Command::Help | Command::Start => Ok(Command::descriptions().to_string()),
         Command::Status => status::read(config).await.map(|status| status.to_string()),
         Command::Apps => apps::read().await.map(|apps| apps::format(&apps)),
+        Command::Logs(name) => logs::read(name).await,
+        Command::Backups => backups::read(&config).await,
+        Command::Network => network::read().await,
     };
     let reply = result.unwrap_or_else(|err| {
         error!("{command:?} failed: {err:#}");
@@ -164,7 +186,7 @@ mod tests {
     fn config() -> Arc<Config> {
         Arc::new(Config {
             allowed_users: vec![OWNER],
-            disks: vec![],
+            ..Config::default()
         })
     }
 
@@ -197,10 +219,7 @@ mod tests {
 
     #[test]
     fn nobody_is_allowed_when_the_list_is_empty() {
-        let empty = Arc::new(Config {
-            allowed_users: vec![],
-            disks: vec![],
-        });
+        let empty = Arc::new(Config::default());
         assert!(is_not_allowed(message(OWNER, "private"), empty));
     }
 
@@ -212,7 +231,15 @@ mod tests {
     }
 
     #[test]
-    fn status_is_parsed_as_a_command() {
+    fn commands_are_recognised() {
         assert_eq!(Command::parse("/status", "bot").unwrap(), Command::Status);
+        assert_eq!(
+            Command::parse("/logs web", "bot").unwrap(),
+            Command::Logs("web".to_string())
+        );
+        assert_eq!(
+            Command::parse("/logs", "bot").unwrap(),
+            Command::Logs(String::new())
+        );
     }
 }

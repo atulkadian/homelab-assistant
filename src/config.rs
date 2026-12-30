@@ -9,7 +9,7 @@ use serde::Deserialize;
 const ALLOWED_USERS_VARIABLE: &str = "HOMELAB_ASSISTANT_ALLOWED_USERS";
 
 /// serde fills this in from the TOML file, matching keys to field names.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)] // a mistyped key is an error, not silently ignored
 pub struct Config {
     /// Telegram user IDs that may use the bot.
@@ -18,6 +18,8 @@ pub struct Config {
     /// Disks to show in /status.
     #[serde(default = "default_disks")]
     pub disks: Vec<Disk>,
+    /// Where /backups looks. Leave it out if you have no backups to show.
+    pub backups: Option<Backups>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -27,6 +29,20 @@ pub struct Disk {
     pub name: String,
     /// Where the disk is mounted, such as "/".
     pub path: PathBuf,
+}
+
+/// How to recognise backups in an app's log.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Backups {
+    /// The app that makes the backups.
+    pub app: String,
+    /// Matches a line that reports a backup, with its name in `(?<name>...)`.
+    pub success: String,
+    /// Matches a line that reports a problem.
+    pub failure: String,
+    /// A backup older than this gets a warning.
+    pub warn_after_hours: u32,
 }
 
 fn default_disks() -> Vec<Disk> {

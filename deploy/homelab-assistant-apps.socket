@@ -1,5 +1,5 @@
 [Unit]
-Description=Lets the homelab bot list Docker containers
+Description=Lets the homelab bot list apps and read their logs
 
 [Socket]
 ListenStream=/run/homelab-assistant-apps.sock

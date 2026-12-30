@@ -1,5 +1,5 @@
-# The settings for my own server. deploy/install.sh copies this file there.
-# The bot token and my Telegram user ID are in Doppler, not here.
+# A real server's settings, kept in Git. Its bot token and Telegram user ID
+# come from Doppler, so they aren't in this file.
 
 [[disks]]
 name = "Storage 1 (SSD)"
@@ -8,3 +8,9 @@ path = "/"
 [[disks]]
 name = "Storage 2 (HDD)"
 path = "/mnt/storage"
+
+[backups]
+app = "db-backup"
+success = "backed up (?<name>[^:]+):"
+failure = "failed|NOT backing up|could not"
+warn_after_hours = 7

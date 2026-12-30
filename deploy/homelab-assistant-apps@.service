@@ -1,13 +1,12 @@
 [Unit]
-Description=List Docker containers for the homelab bot
+Description=Answer the homelab bot's question about Docker
 CollectMode=inactive-or-failed
 
 [Service]
-# Runs as root, but only this command. Nothing the bot sends is used.
-ExecStart=/usr/bin/docker ps --all --format '{{json .}}'
-StandardInput=null
+# Runs as root, but the script only lists apps and reads their logs.
+ExecStart=/usr/local/lib/homelab-assistant/apps-helper.sh
+StandardInput=socket
 StandardOutput=socket
 # So that the bot can show an error, such as Docker being down.
 StandardError=socket
-TimeoutStartSec=10
 RuntimeMaxSec=10

@@ -1,17 +1,13 @@
 //! Lists the Docker containers for /apps.
 
-use std::{path::Path, time::Duration};
-
-use anyhow::{Context, bail};
+use anyhow::Context;
 use serde::Deserialize;
 use teloxide::utils::html::escape;
-use tokio::{io::AsyncReadExt, net::UnixStream, process::Command};
 
-/// systemd listens here and answers with the output of `docker ps`.
-/// See "How /apps sees Docker" in the README.
-const SOCKET: &str = "/run/homelab-assistant-apps.sock";
+use crate::docker::{self, Question};
 
-const TIMEOUT: Duration = Duration::from_secs(10);
+/// Docker Compose puts the app's short name in this label.
+const SHORT_NAME_LABEL: &str = "com.docker.compose.service=";
 
 /// One container, from one line of `docker ps --format '{{json .}}'`.
 #[derive(Debug, Deserialize)]
@@ -22,6 +18,9 @@ pub struct App {
     state: String,
     /// For people, such as "Up 3 hours (healthy)" or "Exited (1) 2 days ago".
     status: String,
+    /// Every label in one line, separated by commas.
+    #[serde(default)]
+    labels: String,
 }
 
 /// The order here is the order in the message.
@@ -33,6 +32,19 @@ enum Condition {
 }
 
 impl App {
+    /// The container's full name, such as "project-web-1".
+    pub fn container(&self) -> &str {
+        &self.names
+    }
+
+    /// The short name from Docker Compose, such as "web", if there is one.
+    pub fn name(&self) -> &str {
+        self.labels
+            .split(',')
+            .find_map(|label| label.strip_prefix(SHORT_NAME_LABEL))
+            .unwrap_or(&self.names)
+    }
+
     fn condition(&self) -> Condition {
         match self.state.as_str() {
             "running" if self.status.contains("(unhealthy)") => Condition::Failing,
@@ -55,33 +67,7 @@ impl App {
 }
 
 pub async fn read() -> anyhow::Result<Vec<App>> {
-    let output = tokio::time::timeout(TIMEOUT, docker_ps())
-        .await
-        .context("no answer from Docker after 10 seconds")??;
-    parse(&output)
-}
-
-async fn docker_ps() -> anyhow::Result<String> {
-    if Path::new(SOCKET).exists() {
-        let mut output = String::new();
-        UnixStream::connect(SOCKET)
-            .await
-            .context("could not open the apps socket")?
-            .read_to_string(&mut output)
-            .await?;
-        return Ok(output);
-    }
-
-    let result = Command::new("docker")
-        .args(["ps", "--all", "--format", "{{json .}}"])
-        .kill_on_drop(true) // don't leave it running after a timeout
-        .output()
-        .await
-        .context("could not run docker")?;
-    if !result.status.success() {
-        bail!("{}", String::from_utf8_lossy(&result.stderr).trim());
-    }
-    Ok(String::from_utf8(result.stdout)?)
+    parse(&docker::ask(Question::List).await?)
 }
 
 fn parse(output: &str) -> anyhow::Result<Vec<App>> {
@@ -92,7 +78,7 @@ fn parse(output: &str) -> anyhow::Result<Vec<App>> {
             serde_json::from_str(line).with_context(|| format!("Docker answered: {line}"))?;
         apps.push(app);
     }
-    apps.sort_by(|a, b| a.names.cmp(&b.names));
+    apps.sort_by(|a, b| a.name().cmp(b.name()));
     Ok(apps)
 }
 
@@ -118,7 +104,7 @@ pub fn format(apps: &[App]) -> String {
         }
         text += &format!("\n<b>{title} ({})</b>\n", group.len());
         for app in group {
-            let name = escape(&app.names);
+            let name = escape(app.name());
             let status = escape(&app.status);
             text += &format!("{icon} {name}: {status}\n");
         }
@@ -135,6 +121,7 @@ mod tests {
             names: name.to_string(),
             state: state.to_string(),
             status: status.to_string(),
+            labels: String::new(),
         }
     }
 
@@ -146,6 +133,14 @@ mod tests {
         let apps = parse(output).unwrap();
         assert_eq!(apps[0].names, "db");
         assert_eq!(apps[1].status, "Up 3 hours");
+    }
+
+    #[test]
+    fn compose_apps_use_their_short_name() {
+        let output = r#"{"Names":"home-web-1","State":"running","Status":"Up","Labels":"a=b,com.docker.compose.service=web,c=d"}"#;
+        let apps = parse(output).unwrap();
+        assert_eq!(apps[0].name(), "web");
+        assert_eq!(apps[0].container(), "home-web-1");
     }
 
     #[test]

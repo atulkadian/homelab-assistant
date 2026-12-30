@@ -296,12 +296,12 @@ fn write_usage(f: &mut fmt::Formatter<'_>, usage: Usage) -> fmt::Result {
     )
 }
 
-fn bar(percent: f64) -> String {
+pub fn bar(percent: f64) -> String {
     let filled = (percent / 10.0).round().clamp(0.0, 10.0) as usize;
     "▰".repeat(filled) + &"▱".repeat(10 - filled)
 }
 
-fn format_duration(seconds: u64) -> String {
+pub fn format_duration(seconds: u64) -> String {
     let minutes = seconds / 60;
     let hours = minutes / 60;
     let days = hours / 24;
@@ -460,11 +460,11 @@ Processor only: 3.2 W
     #[tokio::test]
     async fn reads_this_machine() {
         let config = Config {
-            allowed_users: vec![],
             disks: vec![Disk {
                 name: "Missing".to_string(),
                 path: PathBuf::from("/not/a/mount"),
             }],
+            ..Config::default()
         };
         let status = read(Arc::new(config)).await.unwrap();
         assert!(status.memory.total > 0);
