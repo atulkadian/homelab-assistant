@@ -4,7 +4,7 @@ A small Telegram bot for checking on a Linux server from your phone. It answers 
 
 | Command | What it does |
 |---|---|
-| `/status` | Uptime, processor, memory, disk space, temperature, battery and charger |
+| `/status` | Problems first, then processor, memory, disks, temperature, battery, charger and power use |
 | `/help` | Lists the commands |
 
 ## Try it
@@ -23,7 +23,13 @@ You need Rust 1.95 or newer.
 4. Send your bot any message. It won't answer yet, but the log shows your `user_id`.
 5. Put that number in `allowed_users` in `config.toml`, restart the bot, and send `/status`.
 
-This works on a Mac too, except for the battery and charger, which are read from Linux.
+This works on a Mac too, except for the battery, charger and power use, which are read from Linux.
+
+## About the power numbers
+
+- **Whole machine** comes from the battery, so it only shows while a laptop is unplugged.
+- **Processor only** is the processor's own estimate. It leaves out the screen, disks and everything else. Linux lets only root read it, so the service file opens that one file to the bot.
+- For the real number while plugged in, you need a smart plug.
 
 ## Install on a server
 
@@ -60,7 +66,7 @@ The service runs as a temporary user with no special rights, and starts again by
 | `src/main.rs` | Starts the bot, checks who is asking, answers commands |
 | `src/config.rs` | Reads the settings file |
 | `src/status.rs` | Reads the numbers for `/status` and writes the message |
-| `src/power.rs` | Reads the battery and charger |
+| `src/power.rs` | Reads the battery, charger and power use |
 
 To add a command, add it to the `Command` enum in `main.rs`. The compiler then points to the `match` that needs a reply for it.
 

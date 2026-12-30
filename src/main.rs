@@ -10,7 +10,12 @@ mod status;
 use std::{sync::Arc, time::Duration};
 
 use anyhow::Context;
-use teloxide::{RequestError, prelude::*, utils::command::BotCommands};
+use teloxide::{
+    RequestError,
+    prelude::*,
+    types::ParseMode,
+    utils::{command::BotCommands, html::escape},
+};
 use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
 
@@ -113,7 +118,7 @@ async fn answer_command(
             Ok(status) => status.to_string(),
             Err(err) => {
                 error!("/status failed: {err:#}");
-                format!("Could not read the status: {err:#}")
+                escape(&format!("Could not read the status: {err:#}"))
             }
         },
     };
@@ -125,9 +130,12 @@ async fn answer_unknown(bot: Bot, message: Message) -> ResponseResult<()> {
 }
 
 /// Sends a reply, trying again if the connection to Telegram fails.
+/// `text` is HTML, so `<b>` makes text bold.
 async fn send_reply(bot: &Bot, chat_id: ChatId, text: &str) -> ResponseResult<()> {
+    // Nothing is sent until `.await`, so this can be cloned for each try.
+    let request = bot.send_message(chat_id, text).parse_mode(ParseMode::Html);
     for delay in RETRY_DELAYS {
-        match bot.send_message(chat_id, text).await {
+        match request.clone().await {
             // Only when the connection was never made. After that, Telegram may
             // already have the message, and trying again could send it twice.
             Err(RequestError::Network(err)) if err.is_connect() => {
@@ -139,7 +147,7 @@ async fn send_reply(bot: &Bot, chat_id: ChatId, text: &str) -> ResponseResult<()
         }
     }
     // The last try. If this fails too, the error goes to the log.
-    bot.send_message(chat_id, text).await?;
+    request.await?;
     Ok(())
 }
 

@@ -3,5 +3,13 @@
 # then look for user_id in the log.
 allowed_users = []
 
-# Mount points to show in /status. A missing one is reported as "not mounted".
-disks = ["/"]
+# Disks to show in /status. `path` is where the disk is mounted.
+# If nothing is mounted there, /status warns about it.
+[[disks]]
+name = "Storage 1"
+path = "/"
+
+# Add a block like this for each extra disk.
+# [[disks]]
+# name = "Storage 2"
+# path = "/mnt/storage"

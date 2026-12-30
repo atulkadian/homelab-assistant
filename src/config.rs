@@ -11,13 +11,25 @@ use serde::Deserialize;
 pub struct Config {
     /// Telegram user IDs that may use the bot.
     pub allowed_users: Vec<u64>,
-    /// Mount points to show in /status.
+    /// Disks to show in /status.
     #[serde(default = "default_disks")]
-    pub disks: Vec<PathBuf>,
+    pub disks: Vec<Disk>,
 }
 
-fn default_disks() -> Vec<PathBuf> {
-    vec![PathBuf::from("/")]
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Disk {
+    /// The name to show, such as "Storage 1".
+    pub name: String,
+    /// Where the disk is mounted, such as "/".
+    pub path: PathBuf,
+}
+
+fn default_disks() -> Vec<Disk> {
+    vec![Disk {
+        name: "Storage".to_string(),
+        path: PathBuf::from("/"),
+    }]
 }
 
 impl Config {
@@ -38,12 +50,13 @@ mod tests {
     fn example_file_is_valid() {
         let config = Config::load("config.example.toml").unwrap();
         assert!(config.allowed_users.is_empty());
+        assert_eq!(config.disks[0].name, "Storage 1");
     }
 
     #[test]
     fn disks_default_to_the_root_disk() {
         let config: Config = toml::from_str("allowed_users = [1]").unwrap();
-        assert_eq!(config.disks, [PathBuf::from("/")]);
+        assert_eq!(config.disks[0].path, Path::new("/"));
     }
 
     #[test]

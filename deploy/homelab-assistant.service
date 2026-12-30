@@ -7,6 +7,9 @@ StartLimitIntervalSec=0
 
 [Service]
 ExecStart=/usr/local/bin/homelab-assistant
+# Lets the bot read how much power the processor uses. "+" runs this as root,
+# and "-" carries on if this machine doesn't have the file.
+ExecStartPre=+-/bin/sh -c 'f=/sys/class/powercap/intel-rapl:0/energy_uj; chgrp homelab-assistant $f && chmod g+r $f'
 EnvironmentFile=/etc/homelab-assistant/token.env
 Restart=always
 RestartSec=15
@@ -15,6 +18,7 @@ KillSignal=SIGINT
 
 # systemd creates a temporary user with no password, home or files of its own.
 DynamicUser=yes
+User=homelab-assistant
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
