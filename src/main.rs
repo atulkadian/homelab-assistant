@@ -7,10 +7,10 @@ mod config;
 mod power;
 mod status;
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use anyhow::Context;
-use teloxide::{prelude::*, utils::command::BotCommands};
+use teloxide::{RequestError, prelude::*, utils::command::BotCommands};
 use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
 
@@ -18,6 +18,14 @@ use config::Config;
 
 /// Where the settings are, unless HOMELAB_ASSISTANT_CONFIG says otherwise.
 const DEFAULT_CONFIG_PATH: &str = "/etc/homelab-assistant/config.toml";
+
+/// How long to wait before each new try when a reply can't reach Telegram.
+const RETRY_DELAYS: [Duration; 4] = [
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(5),
+    Duration::from_secs(10),
+];
 
 // Every command the bot knows. teloxide turns `/status` into `Command::Status`,
 // and uses the descriptions for /help and Telegram's menu.
@@ -109,13 +117,29 @@ async fn answer_command(
             }
         },
     };
-    bot.send_message(message.chat.id, reply).await?;
-    Ok(())
+    send_reply(&bot, message.chat.id, &reply).await
 }
 
 async fn answer_unknown(bot: Bot, message: Message) -> ResponseResult<()> {
-    bot.send_message(message.chat.id, "I don't know that one. Try /help.")
-        .await?;
+    send_reply(&bot, message.chat.id, "I don't know that one. Try /help.").await
+}
+
+/// Sends a reply, trying again if the connection to Telegram fails.
+async fn send_reply(bot: &Bot, chat_id: ChatId, text: &str) -> ResponseResult<()> {
+    for delay in RETRY_DELAYS {
+        match bot.send_message(chat_id, text).await {
+            // Only when the connection was never made. After that, Telegram may
+            // already have the message, and trying again could send it twice.
+            Err(RequestError::Network(err)) if err.is_connect() => {
+                warn!("could not connect to Telegram, trying again in {delay:?}");
+                tokio::time::sleep(delay).await;
+            }
+            Err(err) => return Err(err),
+            Ok(_) => return Ok(()),
+        }
+    }
+    // The last try. If this fails too, the error goes to the log.
+    bot.send_message(chat_id, text).await?;
     Ok(())
 }
 
