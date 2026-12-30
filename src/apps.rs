@@ -13,6 +13,8 @@ const SHORT_NAME_LABEL: &str = "com.docker.compose.service=";
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "PascalCase")] // Docker writes "Names", Rust writes `names`
 pub struct App {
+    #[serde(rename = "ID")]
+    id: String,
     names: String,
     /// One word, such as "running" or "exited".
     state: String,
@@ -32,6 +34,10 @@ enum Condition {
 }
 
 impl App {
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
     /// The container's full name, such as "project-web-1".
     pub fn container(&self) -> &str {
         &self.names
@@ -43,6 +49,25 @@ impl App {
             .split(',')
             .find_map(|label| label.strip_prefix(SHORT_NAME_LABEL))
             .unwrap_or(&self.names)
+    }
+
+    /// Also true for an app that keeps crashing, because it can be stopped.
+    pub fn is_running(&self) -> bool {
+        matches!(self.state.as_str(), "running" | "restarting")
+    }
+
+    pub fn icon(&self) -> &'static str {
+        match self.condition() {
+            Condition::Failing => "🔴",
+            Condition::Running => "🟢",
+            Condition::Stopped => "⚪",
+        }
+    }
+
+    /// One line for a message, as HTML.
+    pub fn describe(&self) -> String {
+        let name = escape(self.name());
+        format!("{} {name}: {}", self.icon(), escape(&self.status))
     }
 
     fn condition(&self) -> Condition {
@@ -90,11 +115,11 @@ pub fn format(apps: &[App]) -> String {
 
     let mut text = "📦 <b>Apps</b>\n".to_string();
     let groups = [
-        (Condition::Failing, "🔴", "Needs attention"),
-        (Condition::Running, "🟢", "Running"),
-        (Condition::Stopped, "⚪", "Stopped"),
+        (Condition::Failing, "Needs attention"),
+        (Condition::Running, "Running"),
+        (Condition::Stopped, "Stopped"),
     ];
-    for (condition, icon, title) in groups {
+    for (condition, title) in groups {
         let group: Vec<&App> = apps
             .iter()
             .filter(|app| app.condition() == condition)
@@ -104,9 +129,8 @@ pub fn format(apps: &[App]) -> String {
         }
         text += &format!("\n<b>{title} ({})</b>\n", group.len());
         for app in group {
-            let name = escape(app.name());
-            let status = escape(&app.status);
-            text += &format!("{icon} {name}: {status}\n");
+            text += &app.describe();
+            text += "\n";
         }
     }
     text
@@ -118,6 +142,7 @@ mod tests {
 
     fn app(name: &str, state: &str, status: &str) -> App {
         App {
+            id: "1".to_string(),
             names: name.to_string(),
             state: state.to_string(),
             status: status.to_string(),
@@ -137,7 +162,7 @@ mod tests {
 
     #[test]
     fn compose_apps_use_their_short_name() {
-        let output = r#"{"Names":"home-web-1","State":"running","Status":"Up","Labels":"a=b,com.docker.compose.service=web,c=d"}"#;
+        let output = r#"{"ID":"1","Names":"home-web-1","State":"running","Status":"Up","Labels":"a=b,com.docker.compose.service=web,c=d"}"#;
         let apps = parse(output).unwrap();
         assert_eq!(apps[0].name(), "web");
         assert_eq!(apps[0].container(), "home-web-1");

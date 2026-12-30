@@ -15,6 +15,11 @@ pub struct Config {
     /// Telegram user IDs that may use the bot.
     #[serde(default)]
     pub allowed_users: Vec<u64>,
+    /// Whether /manage and /server may change things.
+    #[serde(default)]
+    pub allow_actions: bool,
+    /// What happens after a shutdown, shown before you confirm it.
+    pub shutdown_note: Option<String>,
     /// Disks to show in /status.
     #[serde(default = "default_disks")]
     pub disks: Vec<Disk>,
@@ -43,6 +48,9 @@ pub struct Backups {
     pub failure: String,
     /// A backup older than this gets a warning.
     pub warn_after_hours: u32,
+    /// Whether restarting the app makes a backup.
+    #[serde(default)]
+    pub runs_on_start: bool,
 }
 
 fn default_disks() -> Vec<Disk> {

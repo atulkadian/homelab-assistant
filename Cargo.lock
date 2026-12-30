@@ -465,6 +465,8 @@ dependencies = [
  "anyhow",
  "chrono",
  "regex",
+ "reqwest",
+ "rustix",
  "serde",
  "serde_json",
  "sysinfo",

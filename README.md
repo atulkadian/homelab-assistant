@@ -1,6 +1,6 @@
 # homelab-assistant
 
-A small Telegram bot that tells you how your Linux server is doing. It is written in Rust, runs as a systemd service, and needs no open ports or public address.
+A small Telegram bot that tells you how your Linux server is doing and lets you fix the usual problems from your phone. It is written in Rust, runs as a systemd service, and needs no open ports or public address.
 
 ```
 🖥 my-server
@@ -26,9 +26,13 @@ Storage 2
 | `/logs web` | The latest log lines of the app `web`. Without a name, it lists the apps |
 | `/backups` | When each backup was last made, and recent problems |
 | `/network` | Wi-Fi signal, response times, data used and Tailscale |
+| `/manage` | Buttons to restart, stop or start an app |
+| `/server` | Buttons to reconnect Wi-Fi, reload its driver, or restart or shut down the server |
 | `/help` | The list of commands |
 
-The bot only reads. No command changes anything on the server.
+`/manage` and `/server` are off until you set `allow_actions = true`. Without it, the bot only reads. With it, each action asks for confirmation first.
+
+The bot also sends you a message each time the server starts, so you know that it's back after a restart or a power cut.
 
 ## Install
 
@@ -60,7 +64,7 @@ You need a Linux server with systemd, such as Ubuntu or Debian, plus `git` and `
 
 **To update,** run `git pull && ./deploy/install.sh`. Run the script after changing `config.toml` too.
 
-**To remove it,** run `sudo systemctl disable --now homelab-assistant homelab-assistant-apps.socket`, then delete `/etc/homelab-assistant`.
+**To remove it,** run `sudo systemctl disable --now homelab-assistant homelab-assistant-apps.socket homelab-assistant-actions.socket`, then delete `/etc/homelab-assistant`.
 
 ## Settings
 
@@ -69,8 +73,10 @@ Settings live in `config.toml`, which Git ignores. [`config.example.toml`](confi
 | Setting | What it does |
 |---|---|
 | `allowed_users` | Telegram user IDs that may use the bot. Everyone else is ignored |
+| `allow_actions` | Set it to `true` to allow `/manage`, `/server` and the button to back up now |
+| `shutdown_note` | What happens after a shutdown, shown before you confirm it. Useful if the server wakes by itself |
 | `[[disks]]` | One block for each disk in `/status`, with a `name` and the `path` where it's mounted |
-| `[backups]` | Which app makes your backups, and how to recognise them in its log. Leave it out if you don't need `/backups` |
+| `[backups]` | Which app makes your backups, and how to recognise them in its log. Leave it out if you don't need `/backups`. With `runs_on_start = true`, it gets a button to back up now |
 
 The bot token is kept apart from the settings, in `/etc/homelab-assistant/token.env`. Only root can read that file. To change the token, delete the file and run the script again.
 
@@ -97,6 +103,8 @@ The script saves a copy on the server, so the bot can start without internet. Af
 - **Who can use it:** only the user IDs you list, and only in a private chat. Strangers get no reply.
 - **Its own user:** the bot runs as a separate user with no special rights, and can't write to the system.
 - **Docker access:** anyone who controls Docker can take over the server, so the bot can't use Docker itself. Instead, systemd runs [a short script](deploy/apps-helper.sh) that can only list apps and read their logs. Only the bot can ask it.
+- **Actions:** these go through [a second script](deploy/actions-helper.sh), which runs as root but accepts only the actions it lists. The install script turns it on only if you set `allow_actions = true`. Anyone who can open your Telegram can then use it, so lock your phone and turn on two-step verification in Telegram.
+- **Old taps:** a confirm button works once, for two minutes, and never after the server has restarted. So a delayed message can't restart it again.
 - **Secrets in logs:** `/logs` hides passwords, tokens and long keys, but it can't recognise every secret. Bot chats aren't end-to-end encrypted, so don't use `/logs` for apps that log sensitive data.
 
 ## About the power numbers
@@ -126,6 +134,10 @@ Use a second bot for this if the first is running on a server.
 | `src/logs.rs`, `src/redact.rs` | `/logs`, and hiding secrets |
 | `src/backups.rs` | `/backups` |
 | `src/network.rs` | `/network` |
+| `src/actions.rs` | `/manage`, `/server` and their buttons |
+| `src/helper.rs` | Talks to the scripts that run as root |
+| `src/reply.rs` | Sends messages, and tries again when Telegram can't be reached |
+| `src/startup.rs` | The message when the server starts |
 | `deploy/` | The install script and the systemd files |
 | `servers/` | Settings of real servers |
 

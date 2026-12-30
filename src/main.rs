@@ -3,23 +3,26 @@
 //! Start reading here: `main` loads the settings, then `handler` decides
 //! what happens to each message.
 
+mod actions;
 mod apps;
 mod backups;
 mod config;
 mod docker;
+mod helper;
 mod logs;
 mod network;
 mod power;
 mod redact;
+mod reply;
+mod startup;
 mod status;
 
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
 use anyhow::Context;
 use teloxide::{
-    RequestError,
     prelude::*,
-    types::ParseMode,
+    types::User,
     utils::{
         command::{BotCommands, ParseError},
         html::escape,
@@ -29,17 +32,10 @@ use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
 
 use config::Config;
+use reply::Reply;
 
 /// Where the settings are, unless HOMELAB_ASSISTANT_CONFIG says otherwise.
 const DEFAULT_CONFIG_PATH: &str = "/etc/homelab-assistant/config.toml";
-
-/// How long to wait before each new try when a reply can't reach Telegram.
-const RETRY_DELAYS: [Duration; 4] = [
-    Duration::from_secs(1),
-    Duration::from_secs(2),
-    Duration::from_secs(5),
-    Duration::from_secs(10),
-];
 
 // Every command the bot knows. teloxide turns `/status` into `Command::Status`,
 // and uses the descriptions for /help and Telegram's menu.
@@ -61,6 +57,10 @@ enum Command {
     Backups,
     #[command(description = "connection, signal, speed of response and data used")]
     Network,
+    #[command(description = "restart, stop or start an app")]
+    Manage,
+    #[command(description = "reset Wi-Fi, or restart or shut down the server")]
+    Server,
 }
 
 /// Everything after `/logs` is the app's name. It can be empty.
@@ -89,6 +89,8 @@ async fn main() -> anyhow::Result<()> {
         .context("could not register the commands with Telegram")?;
 
     info!("bot started");
+    startup::announce(&bot, &config).await;
+
     Dispatcher::builder(bot, handler())
         // Arc lets every message share one copy of the settings.
         .dependencies(dptree::deps![Arc::new(config)])
@@ -101,24 +103,41 @@ async fn main() -> anyhow::Result<()> {
 
 /// Tries each branch in order and stops at the first one that matches.
 fn handler() -> Handler<'static, ResponseResult<()>, teloxide::dispatching::DpHandlerDescription> {
-    Update::filter_message()
-        // First, so nothing below ever runs for a stranger.
-        .branch(dptree::filter(is_not_allowed).endpoint(ignore_message))
+    dptree::entry()
         .branch(
-            dptree::entry()
-                .filter_command::<Command>()
-                .endpoint(answer_command),
+            Update::filter_message()
+                // First, so nothing below ever runs for a stranger.
+                .branch(dptree::filter(is_not_allowed).endpoint(ignore_message))
+                .branch(
+                    dptree::entry()
+                        .filter_command::<Command>()
+                        .endpoint(answer_command),
+                )
+                .branch(dptree::endpoint(answer_unknown)),
         )
-        .branch(dptree::endpoint(answer_unknown))
+        .branch(
+            // A tap on a button. Strangers' taps match nothing.
+            Update::filter_callback_query()
+                .filter(is_allowed_tap)
+                .endpoint(answer_tap),
+        )
 }
 
 fn is_not_allowed(message: Message, config: Arc<Config>) -> bool {
     // Private chats only: in a group, everyone would see the replies.
-    let user_is_allowed = message
-        .from
+    !(may_use_bot(message.from.as_ref(), &config) && message.chat.is_private())
+}
+
+fn is_allowed_tap(query: CallbackQuery, config: Arc<Config>) -> bool {
+    let is_private = query
+        .message
         .as_ref()
-        .is_some_and(|user| config.allowed_users.contains(&user.id.0));
-    !(user_is_allowed && message.chat.is_private())
+        .is_some_and(|message| message.chat().is_private());
+    may_use_bot(Some(&query.from), &config) && is_private
+}
+
+fn may_use_bot(user: Option<&User>, config: &Config) -> bool {
+    user.is_some_and(|user| config.allowed_users.contains(&user.id.0))
 }
 
 /// Strangers get no reply, so the bot doesn't reveal that it is running.
@@ -134,46 +153,37 @@ async fn answer_command(
     command: Command,
     config: Arc<Config>,
 ) -> ResponseResult<()> {
-    // Each branch gives a Result with the text, or with what went wrong.
+    // Each branch gives a Result with the reply, or with what went wrong.
+    // `Reply::from` turns plain text into a reply without buttons.
     let result = match &command {
-        Command::Help | Command::Start => Ok(Command::descriptions().to_string()),
-        Command::Status => status::read(config).await.map(|status| status.to_string()),
-        Command::Apps => apps::read().await.map(|apps| apps::format(&apps)),
-        Command::Logs(name) => logs::read(name).await,
-        Command::Backups => backups::read(&config).await,
-        Command::Network => network::read().await,
+        Command::Help | Command::Start => Ok(Command::descriptions().to_string().into()),
+        Command::Status => status::read(config)
+            .await
+            .map(|status| status.to_string().into()),
+        Command::Apps => apps::read().await.map(|apps| apps::format(&apps).into()),
+        Command::Logs(name) => logs::read(name).await.map(Reply::from),
+        Command::Backups => backups::read(&config).await.map(|text| Reply {
+            text,
+            buttons: actions::backup_buttons(&config),
+        }),
+        Command::Network => network::read().await.map(Reply::from),
+        Command::Manage => actions::choose_app(&config).await,
+        Command::Server => Ok(actions::choose_server_action(&config)),
     };
     let reply = result.unwrap_or_else(|err| {
         error!("{command:?} failed: {err:#}");
-        escape(&format!("That didn't work: {err:#}"))
+        escape(&format!("That didn't work: {err:#}")).into()
     });
-    send_reply(&bot, message.chat.id, &reply).await
+    reply::send(&bot, message.chat.id, reply).await
+}
+
+async fn answer_tap(bot: Bot, query: CallbackQuery, config: Arc<Config>) -> ResponseResult<()> {
+    actions::press(&bot, &query, &config).await
 }
 
 async fn answer_unknown(bot: Bot, message: Message) -> ResponseResult<()> {
-    send_reply(&bot, message.chat.id, "I don't know that one. Try /help.").await
-}
-
-/// Sends a reply, trying again if the connection to Telegram fails.
-/// `text` is HTML, so `<b>` makes text bold.
-async fn send_reply(bot: &Bot, chat_id: ChatId, text: &str) -> ResponseResult<()> {
-    // Nothing is sent until `.await`, so this can be cloned for each try.
-    let request = bot.send_message(chat_id, text).parse_mode(ParseMode::Html);
-    for delay in RETRY_DELAYS {
-        match request.clone().await {
-            // Only when the connection was never made. After that, Telegram may
-            // already have the message, and trying again could send it twice.
-            Err(RequestError::Network(err)) if err.is_connect() => {
-                warn!("could not connect to Telegram, trying again in {delay:?}");
-                tokio::time::sleep(delay).await;
-            }
-            Err(err) => return Err(err),
-            Ok(_) => return Ok(()),
-        }
-    }
-    // The last try. If this fails too, the error goes to the log.
-    request.await?;
-    Ok(())
+    let text = "I don't know that one. Try /help.".to_string();
+    reply::send(&bot, message.chat.id, text.into()).await
 }
 
 #[cfg(test)]
@@ -221,6 +231,24 @@ mod tests {
     fn nobody_is_allowed_when_the_list_is_empty() {
         let empty = Arc::new(Config::default());
         assert!(is_not_allowed(message(OWNER, "private"), empty));
+    }
+
+    #[test]
+    fn only_the_owner_can_tap_buttons() {
+        let tap = |user_id: u64, chat_type: &str| -> CallbackQuery {
+            let json = serde_json::json!({
+                "id": "1", "chat_instance": "1", "data": "cancel:",
+                "from": {"id": user_id, "is_bot": false, "first_name": "Test"},
+                "message": {
+                    "message_id": 1, "date": 1, "text": "x",
+                    "chat": {"id": 5, "type": chat_type, "title": "T", "first_name": "T"},
+                },
+            });
+            serde_json::from_value(json).unwrap()
+        };
+        assert!(is_allowed_tap(tap(OWNER, "private"), config()));
+        assert!(!is_allowed_tap(tap(STRANGER, "private"), config()));
+        assert!(!is_allowed_tap(tap(OWNER, "group"), config()));
     }
 
     #[test]

@@ -69,6 +69,7 @@ mod tests {
             success: "backed up (?<name>[^:]+):".to_string(),
             failure: "failed".to_string(),
             warn_after_hours: 7,
+            runs_on_start: false,
         }
     }
 

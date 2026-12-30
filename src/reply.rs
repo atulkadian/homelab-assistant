@@ -1,0 +1,88 @@
+//! Sends messages to Telegram and changes them, trying again when the
+//! connection fails.
+
+use std::time::Duration;
+
+use teloxide::{
+    ApiError, RequestError,
+    payloads::{EditMessageTextSetters, SendMessageSetters},
+    prelude::*,
+    types::{InlineKeyboardButton, InlineKeyboardMarkup, MessageId, ParseMode},
+};
+use tracing::warn;
+
+/// How long to wait before each new try when Telegram can't be reached.
+/// Long enough for Wi-Fi to come back after the bot has reset it.
+const RETRY_SECONDS: [u64; 6] = [1, 2, 5, 10, 20, 30];
+
+/// A message, with buttons below it if there are any.
+pub struct Reply {
+    /// HTML, so `<b>` makes text bold.
+    pub text: String,
+    /// One list for each row of buttons.
+    pub buttons: Vec<Vec<InlineKeyboardButton>>,
+}
+
+/// Lets `text.into()` make a reply without buttons.
+impl From<String> for Reply {
+    fn from(text: String) -> Self {
+        Self {
+            text,
+            buttons: Vec::new(),
+        }
+    }
+}
+
+pub async fn send(bot: &Bot, chat_id: ChatId, reply: Reply) -> ResponseResult<()> {
+    let mut request = bot
+        .send_message(chat_id, reply.text)
+        .parse_mode(ParseMode::Html);
+    if !reply.buttons.is_empty() {
+        request = request.reply_markup(InlineKeyboardMarkup::new(reply.buttons));
+    }
+    // Only when the connection was never made. After that, Telegram may already
+    // have the message, and trying again could send it twice.
+    with_retries(request, |err| err.is_connect()).await
+}
+
+/// Replaces a message that the bot sent earlier, and its buttons.
+pub async fn edit(
+    bot: &Bot,
+    chat_id: ChatId,
+    message_id: MessageId,
+    reply: Reply,
+) -> ResponseResult<()> {
+    let request = bot
+        .edit_message_text(chat_id, message_id, reply.text)
+        .parse_mode(ParseMode::Html)
+        .reply_markup(InlineKeyboardMarkup::new(reply.buttons));
+    // Changing a message twice does no harm, so try again after any failure.
+    match with_retries(request, |_| true).await {
+        Err(RequestError::Api(ApiError::MessageNotModified)) => Ok(()),
+        result => result,
+    }
+}
+
+/// `R` stands for any kind of request, so sending and editing share this.
+async fn with_retries<R>(
+    request: R,
+    can_retry: impl Fn(&reqwest::Error) -> bool,
+) -> ResponseResult<()>
+where
+    R: Request<Err = RequestError> + Clone,
+{
+    for seconds in RETRY_SECONDS {
+        // Nothing is sent until `.await`, so the request can be cloned.
+        match request.clone().send().await {
+            Err(RequestError::Network(err)) if can_retry(&err) => {
+                warn!("could not reach Telegram, trying again in {seconds} seconds");
+                tokio::time::sleep(Duration::from_secs(seconds)).await;
+            }
+            Err(err) => return Err(err),
+            Ok(_) => return Ok(()),
+        }
+    }
+    // The last try. If this fails too, the error goes to the log.
+    request.send().await?;
+    Ok(())
+}

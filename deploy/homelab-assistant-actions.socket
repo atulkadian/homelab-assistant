@@ -1,0 +1,13 @@
+[Unit]
+Description=Lets the homelab bot carry out actions
+
+[Socket]
+ListenStream=/run/homelab-assistant-actions.sock
+# Only the bot's user can connect.
+SocketUser=homelab-assistant
+SocketMode=0600
+# Start the matching @.service once for each connection.
+Accept=yes
+
+[Install]
+WantedBy=sockets.target

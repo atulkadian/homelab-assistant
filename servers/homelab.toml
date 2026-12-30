@@ -1,6 +1,9 @@
 # A real server's settings, kept in Git. Its bot token and Telegram user ID
 # come from Doppler, so they aren't in this file.
 
+allow_actions = true
+shutdown_note = "It starts again by itself within about an hour. To keep it off, run sudo power-guard stay-off on the server instead."
+
 [[disks]]
 name = "Storage 1 (SSD)"
 path = "/"
@@ -14,3 +17,4 @@ app = "db-backup"
 success = "backed up (?<name>[^:]+):"
 failure = "failed|NOT backing up|could not"
 warn_after_hours = 7
+runs_on_start = true

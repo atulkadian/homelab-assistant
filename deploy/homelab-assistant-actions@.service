@@ -1,0 +1,12 @@
+[Unit]
+Description=Carry out an action for the homelab bot
+CollectMode=inactive-or-failed
+
+[Service]
+# Runs as root, but the script does only what it lists.
+ExecStart=/usr/local/lib/homelab-assistant/actions-helper.sh
+StandardInput=socket
+StandardOutput=socket
+# So that the bot can show what went wrong.
+StandardError=socket
+RuntimeMaxSec=170

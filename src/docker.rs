@@ -3,14 +3,11 @@
 use std::{path::Path, time::Duration};
 
 use anyhow::{Context, bail};
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::UnixStream,
-    process::Command,
-};
+use tokio::process::Command;
 
-/// systemd listens here and starts deploy/apps-helper.sh for each question.
-/// See "Docker access" in the README.
+use crate::helper;
+
+/// Leads to deploy/apps-helper.sh. See "Docker access" in the README.
 const SOCKET: &str = "/run/homelab-assistant-apps.sock";
 
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -22,32 +19,16 @@ pub enum Question<'a> {
 }
 
 pub async fn ask(question: Question<'_>) -> anyhow::Result<String> {
-    let answer = async {
-        if Path::new(SOCKET).exists() {
-            ask_helper(question).await
-        } else {
-            run_docker(question).await
-        }
-    };
-    tokio::time::timeout(TIMEOUT, answer)
+    if Path::new(SOCKET).exists() {
+        let line = match question {
+            Question::List => "list".to_string(),
+            Question::Logs(container) => format!("logs {container}"),
+        };
+        return helper::ask(SOCKET, &line, TIMEOUT).await;
+    }
+    tokio::time::timeout(TIMEOUT, run_docker(question))
         .await
         .context("no answer from Docker after 10 seconds")?
-}
-
-async fn ask_helper(question: Question<'_>) -> anyhow::Result<String> {
-    let line = match question {
-        Question::List => "list\n".to_string(),
-        Question::Logs(container) => format!("logs {container}\n"),
-    };
-    let mut socket = UnixStream::connect(SOCKET)
-        .await
-        .context("could not open the apps socket")?;
-    socket.write_all(line.as_bytes()).await?;
-
-    let mut answer = Vec::new();
-    socket.read_to_end(&mut answer).await?;
-    // Logs can hold anything, so replace what isn't valid text.
-    Ok(String::from_utf8_lossy(&answer).into_owned())
 }
 
 /// Without the socket, such as when you try the bot by hand.

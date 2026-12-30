@@ -53,15 +53,19 @@ pub struct Status {
 #[derive(Debug, Clone, Copy)]
 struct Usage {
     used: u64,
+    available: u64,
     total: u64,
 }
 
 impl Usage {
     fn percent(self) -> f64 {
-        if self.total == 0 {
+        // Some disks keep space back for the system, so used and available
+        // together can be less than the total.
+        let usable = self.used + self.available;
+        if usable == 0 {
             return 0.0;
         }
-        self.used as f64 / self.total as f64 * 100.0
+        self.used as f64 / usable as f64 * 100.0
     }
 }
 
@@ -112,10 +116,12 @@ fn read_blocking(disks: &[Disk]) -> anyhow::Result<Status> {
         load: System::load_average()?.five,
         memory: Usage {
             used: system.used_memory(),
+            available: system.total_memory() - system.used_memory(),
             total: system.total_memory(),
         },
         swap: Usage {
             used: system.used_swap(),
+            available: system.free_swap(),
             total: system.total_swap(),
         },
         hottest: hottest_sensor(),
@@ -150,13 +156,21 @@ fn disk_usage(wanted: &[Disk]) -> anyhow::Result<Vec<DiskUsage>> {
         name: disk.name.clone(),
         usage: mounted
             .iter()
-            .find(|candidate| candidate.mount_point() == disk.path)
-            .map(|found| Usage {
-                used: found.total_space() - found.available_space(),
-                total: found.total_space(),
-            }),
+            .any(|candidate| candidate.mount_point() == disk.path)
+            .then(|| read_usage(&disk.path))
+            .flatten(),
     };
     Ok(wanted.iter().map(usage_of).collect())
+}
+
+/// The same numbers as the `df` command.
+fn read_usage(path: &Path) -> Option<Usage> {
+    let disk = rustix::fs::statvfs(path).ok()?;
+    Some(Usage {
+        used: (disk.f_blocks - disk.f_bfree) * disk.f_frsize,
+        available: disk.f_bavail * disk.f_frsize,
+        total: disk.f_blocks * disk.f_frsize,
+    })
 }
 
 impl Status {
@@ -326,6 +340,7 @@ mod tests {
     fn usage(used: u64, total: u64) -> Usage {
         Usage {
             used: used * ONE_GIB,
+            available: (total - used) * ONE_GIB,
             total: total * ONE_GIB,
         }
     }
@@ -441,6 +456,16 @@ Processor only: 3.2 W
         let mut status = example();
         status.host_name = "a<b>".to_string();
         assert!(status.to_string().contains("a&lt;b&gt;"));
+    }
+
+    #[test]
+    fn space_kept_for_the_system_does_not_count_as_used() {
+        let disk = Usage {
+            used: 0,
+            available: 95,
+            total: 100,
+        };
+        assert_eq!(disk.percent(), 0.0);
     }
 
     #[test]

@@ -72,7 +72,8 @@ echo "== Installing the bot"
 sudo systemctl stop homelab-assistant 2>/dev/null || true
 sudo install -m 755 target/release/homelab-assistant /usr/local/bin/homelab-assistant
 sudo install -m 644 "$config" "$etc/config.toml"
-sudo install -D -m 755 deploy/apps-helper.sh /usr/local/lib/homelab-assistant/apps-helper.sh
+sudo mkdir -p /usr/local/lib/homelab-assistant
+sudo install -m 755 deploy/*-helper.sh /usr/local/lib/homelab-assistant/
 sudo install -m 644 deploy/*.service deploy/*.socket /etc/systemd/system/
 sudo install -D -m 644 deploy/sysusers.conf /etc/sysusers.d/homelab-assistant.conf
 sudo systemd-sysusers
@@ -81,6 +82,12 @@ sudo systemctl daemon-reload
 echo "== Starting"
 started=$(date +%s)
 sudo systemctl enable --now homelab-assistant-apps.socket homelab-assistant
+# Without allow_actions, nothing on the server carries out actions.
+if grep -qE '^allow_actions *= *true' "$config"; then
+  sudo systemctl enable --now homelab-assistant-actions.socket
+else
+  sudo systemctl disable --now homelab-assistant-actions.socket 2>/dev/null || true
+fi
 for _ in $(seq 30); do
   if sudo journalctl -u homelab-assistant --since "@$started" | grep "bot started" >/dev/null; then
     echo "The bot is running. Send it /status."
