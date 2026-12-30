@@ -3,6 +3,7 @@
 //! Start reading here: `main` loads the settings, then `handler` decides
 //! what happens to each message.
 
+mod apps;
 mod config;
 mod power;
 mod status;
@@ -44,6 +45,8 @@ enum Command {
     Start,
     #[command(description = "processor, memory, disks, temperature and power")]
     Status,
+    #[command(description = "what is running, stopped or failing")]
+    Apps,
 }
 
 #[tokio::main]
@@ -112,16 +115,16 @@ async fn answer_command(
     command: Command,
     config: Arc<Config>,
 ) -> ResponseResult<()> {
-    let reply = match command {
-        Command::Help | Command::Start => Command::descriptions().to_string(),
-        Command::Status => match status::read(config).await {
-            Ok(status) => status.to_string(),
-            Err(err) => {
-                error!("/status failed: {err:#}");
-                escape(&format!("Could not read the status: {err:#}"))
-            }
-        },
+    // Each branch gives a Result with the text, or with what went wrong.
+    let result = match command {
+        Command::Help | Command::Start => Ok(Command::descriptions().to_string()),
+        Command::Status => status::read(config).await.map(|status| status.to_string()),
+        Command::Apps => apps::read().await.map(|apps| apps::format(&apps)),
     };
+    let reply = result.unwrap_or_else(|err| {
+        error!("{command:?} failed: {err:#}");
+        escape(&format!("That didn't work: {err:#}"))
+    });
     send_reply(&bot, message.chat.id, &reply).await
 }
 

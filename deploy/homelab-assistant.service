@@ -16,7 +16,8 @@ RestartSec=15
 # The bot finishes its current reply when it gets this signal.
 KillSignal=SIGINT
 
-# systemd creates a temporary user with no password, home or files of its own.
+# The user from sysusers.conf. Without it, systemd makes a temporary user and
+# everything but /apps works. Neither has a password or a home folder.
 DynamicUser=yes
 User=homelab-assistant
 NoNewPrivileges=yes

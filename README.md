@@ -5,6 +5,7 @@ A small Telegram bot for checking on a Linux server from your phone. It answers 
 | Command | What it does |
 |---|---|
 | `/status` | Problems first, then processor, memory, disks, temperature, battery, charger and power use |
+| `/apps` | Docker containers: failing ones first, then running and stopped |
 | `/help` | Lists the commands |
 
 ## Try it
@@ -41,7 +42,9 @@ sudo install -m 755 target/release/homelab-assistant /usr/local/bin/
 sudo install -d /etc/homelab-assistant
 sudo install -m 644 config.example.toml /etc/homelab-assistant/config.toml
 sudo install -m 600 /dev/null /etc/homelab-assistant/token.env
-sudo install -m 644 deploy/homelab-assistant.service /etc/systemd/system/
+sudo install -m 644 deploy/*.service deploy/*.socket /etc/systemd/system/
+sudo install -D -m 644 deploy/sysusers.conf /etc/sysusers.d/homelab-assistant.conf
+sudo systemd-sysusers
 ```
 
 Set your ID and disks in `/etc/homelab-assistant/config.toml`. Then run `sudoedit /etc/homelab-assistant/token.env` and add one line:
@@ -53,21 +56,29 @@ TELOXIDE_TOKEN=your-token
 Start it, and follow the log:
 
 ```sh
-sudo systemctl enable --now homelab-assistant
+sudo systemctl daemon-reload
+sudo systemctl enable --now homelab-assistant-apps.socket homelab-assistant
 journalctl -u homelab-assistant -f
 ```
 
-The service runs as a temporary user with no special rights, and starts again by itself if it stops or the internet is down.
+The bot runs as its own user with no special rights, and starts again by itself if it stops or the internet is down.
+
+### How `/apps` sees Docker
+
+Anyone who can control Docker can take over the server, so the bot can't use Docker itself. Instead, it opens a socket that only its user can use. systemd answers by running one fixed command, `docker ps`, and sends back the output. The bot can't change that command.
+
+Without that socket, such as when you try the bot by hand, it runs `docker ps` itself.
 
 ## Where things are
 
 | File | What it does |
 |---|---|
 | `src/main.rs` | Starts the bot, checks who is asking, answers commands |
+| `src/apps.rs` | Lists the Docker containers for `/apps` |
 | `src/config.rs` | Reads the settings file |
 | `src/status.rs` | Reads the numbers for `/status` and writes the message |
 | `src/power.rs` | Reads the battery, charger and power use |
 
-To add a command, add it to the `Command` enum in `main.rs`. The compiler then points to the `match` that needs a reply for it.
+To add a command, add it to the `Command` enum in `main.rs`. The compiler then points to the `match` in `answer_command` that needs a reply for it.
 
 Before committing, run `cargo fmt`, `cargo clippy --all-targets` and `cargo test`.

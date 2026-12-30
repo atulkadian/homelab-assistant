@@ -1,0 +1,13 @@
+[Unit]
+Description=List Docker containers for the homelab bot
+CollectMode=inactive-or-failed
+
+[Service]
+# Runs as root, but only this command. Nothing the bot sends is used.
+ExecStart=/usr/bin/docker ps --all --format '{{json .}}'
+StandardInput=null
+StandardOutput=socket
+# So that the bot can show an error, such as Docker being down.
+StandardError=socket
+TimeoutStartSec=10
+RuntimeMaxSec=10
