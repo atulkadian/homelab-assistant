@@ -1,0 +1,7 @@
+# Telegram user IDs that may use the bot. Everyone else is ignored.
+# To find yours, leave this empty, start the bot, send it a message,
+# then look for user_id in the log.
+allowed_users = []
+
+# Mount points to show in /status. A missing one is reported as "not mounted".
+disks = ["/"]

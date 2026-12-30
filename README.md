@@ -1,0 +1,67 @@
+# homelab-assistant
+
+A small Telegram bot for checking on a Linux server from your phone. It answers only the Telegram accounts you list, and only in a private chat.
+
+| Command | What it does |
+|---|---|
+| `/status` | Uptime, processor, memory, disk space, temperature, battery and charger |
+| `/help` | Lists the commands |
+
+## Try it
+
+You need Rust 1.95 or newer.
+
+1. Message [@BotFather](https://t.me/BotFather) on Telegram, send `/newbot`, and keep the token it gives you. Use a new bot: two programs can't share one token.
+2. Copy the example settings: `cp config.example.toml config.toml`
+3. Start the bot. This asks for the token without showing it or saving it in your shell history:
+
+   ```sh
+   read -rs TELOXIDE_TOKEN && export TELOXIDE_TOKEN
+   HOMELAB_ASSISTANT_CONFIG=config.toml cargo run
+   ```
+
+4. Send your bot any message. It won't answer yet, but the log shows your `user_id`.
+5. Put that number in `allowed_users` in `config.toml`, restart the bot, and send `/status`.
+
+This works on a Mac too, except for the battery and charger, which are read from Linux.
+
+## Install on a server
+
+Run these on the server, in this folder. The service uses systemd.
+
+```sh
+cargo build --release
+sudo install -m 755 target/release/homelab-assistant /usr/local/bin/
+sudo install -d /etc/homelab-assistant
+sudo install -m 644 config.example.toml /etc/homelab-assistant/config.toml
+sudo install -m 600 /dev/null /etc/homelab-assistant/token.env
+sudo install -m 644 deploy/homelab-assistant.service /etc/systemd/system/
+```
+
+Set your ID and disks in `/etc/homelab-assistant/config.toml`. Then run `sudoedit /etc/homelab-assistant/token.env` and add one line:
+
+```
+TELOXIDE_TOKEN=your-token
+```
+
+Start it, and follow the log:
+
+```sh
+sudo systemctl enable --now homelab-assistant
+journalctl -u homelab-assistant -f
+```
+
+The service runs as a temporary user with no special rights, and starts again by itself if it stops or the internet is down.
+
+## Where things are
+
+| File | What it does |
+|---|---|
+| `src/main.rs` | Starts the bot, checks who is asking, answers commands |
+| `src/config.rs` | Reads the settings file |
+| `src/status.rs` | Reads the numbers for `/status` and writes the message |
+| `src/power.rs` | Reads the battery and charger |
+
+To add a command, add it to the `Command` enum in `main.rs`. The compiler then points to the `match` that needs a reply for it.
+
+Before committing, run `cargo fmt`, `cargo clippy --all-targets` and `cargo test`.

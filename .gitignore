@@ -1,0 +1,4 @@
+/target
+# Never commit real settings or the bot token.
+/config.toml
+*.env

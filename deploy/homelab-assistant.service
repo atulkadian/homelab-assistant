@@ -1,0 +1,32 @@
+[Unit]
+Description=Homelab Telegram bot
+Wants=network-online.target
+After=network-online.target
+# Keep trying for as long as the internet is down.
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/usr/local/bin/homelab-assistant
+EnvironmentFile=/etc/homelab-assistant/token.env
+Restart=always
+RestartSec=15
+# The bot finishes its current reply when it gets this signal.
+KillSignal=SIGINT
+
+# systemd creates a temporary user with no password, home or files of its own.
+DynamicUser=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

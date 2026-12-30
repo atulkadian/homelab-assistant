@@ -1,0 +1,183 @@
+//! A Telegram bot for checking on a Linux server.
+//!
+//! Start reading here: `main` loads the settings, then `handler` decides
+//! what happens to each message.
+
+mod config;
+mod power;
+mod status;
+
+use std::sync::Arc;
+
+use anyhow::Context;
+use teloxide::{prelude::*, utils::command::BotCommands};
+use tracing::{error, info, warn};
+use tracing_subscriber::EnvFilter;
+
+use config::Config;
+
+/// Where the settings are, unless HOMELAB_ASSISTANT_CONFIG says otherwise.
+const DEFAULT_CONFIG_PATH: &str = "/etc/homelab-assistant/config.toml";
+
+// Every command the bot knows. teloxide turns `/status` into `Command::Status`,
+// and uses the descriptions for /help and Telegram's menu.
+// These lines use // because teloxide would add a /// comment to the /help text.
+#[derive(BotCommands, Clone, Debug, PartialEq)]
+#[command(rename_rule = "lowercase", description = "Commands:")]
+enum Command {
+    #[command(description = "show this list")]
+    Help,
+    #[command(hide)]
+    Start,
+    #[command(description = "processor, memory, disks, temperature and power")]
+    Status,
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    let log_filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    tracing_subscriber::fmt().with_env_filter(log_filter).init();
+
+    let config_path = std::env::var("HOMELAB_ASSISTANT_CONFIG")
+        .unwrap_or_else(|_| DEFAULT_CONFIG_PATH.to_string());
+    let config = Config::load(&config_path)?;
+    if config.allowed_users.is_empty() {
+        warn!("allowed_users is empty: message the bot, then copy your ID from this log");
+    }
+
+    let token = std::env::var("TELOXIDE_TOKEN").context("TELOXIDE_TOKEN is not set")?;
+    let bot = Bot::new(token);
+
+    // This also checks the token, so a wrong one fails here with a clear error.
+    bot.set_my_commands(Command::bot_commands())
+        .await
+        .context("could not register the commands with Telegram")?;
+
+    info!("bot started");
+    Dispatcher::builder(bot, handler())
+        // Arc lets every message share one copy of the settings.
+        .dependencies(dptree::deps![Arc::new(config)])
+        .enable_ctrlc_handler()
+        .build()
+        .dispatch()
+        .await;
+    Ok(())
+}
+
+/// Tries each branch in order and stops at the first one that matches.
+fn handler() -> Handler<'static, ResponseResult<()>, teloxide::dispatching::DpHandlerDescription> {
+    Update::filter_message()
+        // First, so nothing below ever runs for a stranger.
+        .branch(dptree::filter(is_not_allowed).endpoint(ignore_message))
+        .branch(
+            dptree::entry()
+                .filter_command::<Command>()
+                .endpoint(answer_command),
+        )
+        .branch(dptree::endpoint(answer_unknown))
+}
+
+fn is_not_allowed(message: Message, config: Arc<Config>) -> bool {
+    // Private chats only: in a group, everyone would see the replies.
+    let user_is_allowed = message
+        .from
+        .as_ref()
+        .is_some_and(|user| config.allowed_users.contains(&user.id.0));
+    !(user_is_allowed && message.chat.is_private())
+}
+
+/// Strangers get no reply, so the bot doesn't reveal that it is running.
+async fn ignore_message(message: Message) -> ResponseResult<()> {
+    let user_id = message.from.map(|user| user.id.0);
+    warn!(?user_id, chat_id = message.chat.id.0, "ignored a message");
+    Ok(())
+}
+
+async fn answer_command(
+    bot: Bot,
+    message: Message,
+    command: Command,
+    config: Arc<Config>,
+) -> ResponseResult<()> {
+    let reply = match command {
+        Command::Help | Command::Start => Command::descriptions().to_string(),
+        Command::Status => match status::read(config).await {
+            Ok(status) => status.to_string(),
+            Err(err) => {
+                error!("/status failed: {err:#}");
+                format!("Could not read the status: {err:#}")
+            }
+        },
+    };
+    bot.send_message(message.chat.id, reply).await?;
+    Ok(())
+}
+
+async fn answer_unknown(bot: Bot, message: Message) -> ResponseResult<()> {
+    bot.send_message(message.chat.id, "I don't know that one. Try /help.")
+        .await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const OWNER: u64 = 111;
+    const STRANGER: u64 = 222;
+
+    fn config() -> Arc<Config> {
+        Arc::new(Config {
+            allowed_users: vec![OWNER],
+            disks: vec![],
+        })
+    }
+
+    /// Builds a message from the same JSON that Telegram sends.
+    fn message(user_id: u64, chat_type: &str) -> Message {
+        let json = format!(
+            r#"{{
+                "message_id": 1, "date": 0, "text": "/status",
+                "from": {{"id": {user_id}, "is_bot": false, "first_name": "Test"}},
+                "chat": {{"id": {user_id}, "type": "{chat_type}", "title": "T", "first_name": "T"}}
+            }}"#
+        );
+        serde_json::from_str(&json).unwrap()
+    }
+
+    #[test]
+    fn owner_is_allowed_in_a_private_chat() {
+        assert!(!is_not_allowed(message(OWNER, "private"), config()));
+    }
+
+    #[test]
+    fn strangers_are_not_allowed() {
+        assert!(is_not_allowed(message(STRANGER, "private"), config()));
+    }
+
+    #[test]
+    fn groups_are_not_allowed_even_for_the_owner() {
+        assert!(is_not_allowed(message(OWNER, "group"), config()));
+    }
+
+    #[test]
+    fn nobody_is_allowed_when_the_list_is_empty() {
+        let empty = Arc::new(Config {
+            allowed_users: vec![],
+            disks: vec![],
+        });
+        assert!(is_not_allowed(message(OWNER, "private"), empty));
+    }
+
+    #[test]
+    fn help_shows_only_the_commands() {
+        let help = Command::descriptions().to_string();
+        assert!(help.starts_with("Commands:"), "{help}");
+        assert!(help.contains("/status"));
+    }
+
+    #[test]
+    fn status_is_parsed_as_a_command() {
+        assert_eq!(Command::parse("/status", "bot").unwrap(), Command::Status);
+    }
+}

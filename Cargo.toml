@@ -1,0 +1,21 @@
+[package]
+name = "homelab-assistant"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+description = "Check on a Linux server from Telegram"
+license = "MIT"
+
+[dependencies]
+anyhow = "1.0.105"
+serde = { version = "1.0.230", features = ["derive"] }
+sysinfo = { version = "0.40.5", default-features = false, features = ["system", "disk", "component"] }
+teloxide = { version = "0.17.0", default-features = false, features = ["macros", "rustls", "ctrlc_handler"] }
+tokio = { version = "1.55.1", features = ["macros", "rt-multi-thread", "time"] }
+toml = "1.2.3"
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
+
+[dev-dependencies]
+serde_json = "1.0.157"
+tempfile = "3.27.0"
