@@ -15,10 +15,10 @@ pub struct Config {
     /// Telegram user IDs that may use the bot.
     #[serde(default)]
     pub allowed_users: Vec<u64>,
-    /// Whether /manage and /server may change things.
+    /// Whether /manage, /server and /shutdown may change things.
     #[serde(default)]
     pub allow_actions: bool,
-    /// What happens after a shutdown, shown before you confirm it.
+    /// What happens after a shutdown, shown before you do it.
     pub shutdown_note: Option<String>,
     /// Disks to show in /status.
     #[serde(default = "default_disks")]

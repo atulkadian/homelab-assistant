@@ -7,6 +7,7 @@ use teloxide::{
     ApiError, RequestError,
     payloads::{EditMessageTextSetters, SendMessageSetters},
     prelude::*,
+    requests::Output,
     types::{InlineKeyboardButton, InlineKeyboardMarkup, MessageId, ParseMode},
 };
 use tracing::warn;
@@ -33,7 +34,7 @@ impl From<String> for Reply {
     }
 }
 
-pub async fn send(bot: &Bot, chat_id: ChatId, reply: Reply) -> ResponseResult<()> {
+pub async fn send(bot: &Bot, chat_id: ChatId, reply: Reply) -> ResponseResult<Message> {
     let mut request = bot
         .send_message(chat_id, reply.text)
         .parse_mode(ParseMode::Html);
@@ -58,8 +59,8 @@ pub async fn edit(
         .reply_markup(InlineKeyboardMarkup::new(reply.buttons));
     // Changing a message twice does no harm, so try again after any failure.
     match with_retries(request, |_| true).await {
-        Err(RequestError::Api(ApiError::MessageNotModified)) => Ok(()),
-        result => result,
+        Ok(_) | Err(RequestError::Api(ApiError::MessageNotModified)) => Ok(()),
+        Err(err) => Err(err),
     }
 }
 
@@ -67,7 +68,7 @@ pub async fn edit(
 async fn with_retries<R>(
     request: R,
     can_retry: impl Fn(&reqwest::Error) -> bool,
-) -> ResponseResult<()>
+) -> ResponseResult<Output<R>>
 where
     R: Request<Err = RequestError> + Clone,
 {
@@ -78,11 +79,9 @@ where
                 warn!("could not reach Telegram, trying again in {seconds} seconds");
                 tokio::time::sleep(Duration::from_secs(seconds)).await;
             }
-            Err(err) => return Err(err),
-            Ok(_) => return Ok(()),
+            result => return result,
         }
     }
     // The last try. If this fails too, the error goes to the log.
-    request.send().await?;
-    Ok(())
+    request.send().await
 }

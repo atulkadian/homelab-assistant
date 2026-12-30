@@ -14,6 +14,7 @@ mod network;
 mod power;
 mod redact;
 mod reply;
+mod shutdown;
 mod startup;
 mod status;
 
@@ -51,7 +52,7 @@ enum Command {
     Status,
     #[command(description = "what is running, stopped or failing")]
     Apps,
-    #[command(description = "the latest log lines of an app", parse_with = app_name)]
+    #[command(description = "the latest log lines of an app", parse_with = rest_of_message)]
     Logs(String),
     #[command(description = "when each backup was last made")]
     Backups,
@@ -59,12 +60,18 @@ enum Command {
     Network,
     #[command(description = "restart, stop or start an app")]
     Manage,
-    #[command(description = "reset Wi-Fi, or restart or shut down the server")]
+    #[command(description = "reset Wi-Fi or restart the server")]
     Server,
+    #[command(
+        description = "shut the server down, after you type its name",
+        parse_with = rest_of_message
+    )]
+    Shutdown(String),
 }
 
-/// Everything after `/logs` is the app's name. It can be empty.
-fn app_name(text: String) -> Result<(String,), ParseError> {
+/// Gives a command everything that follows it, such as the app's name after
+/// `/logs`. It can be empty.
+fn rest_of_message(text: String) -> Result<(String,), ParseError> {
     Ok((text,))
 }
 
@@ -169,12 +176,17 @@ async fn answer_command(
         Command::Network => network::read().await.map(Reply::from),
         Command::Manage => actions::choose_app(&config).await,
         Command::Server => Ok(actions::choose_server_action(&config)),
+        Command::Shutdown(name) => match shutdown::check(name, message.date.timestamp(), &config) {
+            Ok(()) => return shutdown::count_down(bot, message.chat.id).await,
+            Err(reply) => Ok(reply),
+        },
     };
     let reply = result.unwrap_or_else(|err| {
         error!("{command:?} failed: {err:#}");
         escape(&format!("That didn't work: {err:#}")).into()
     });
-    reply::send(&bot, message.chat.id, reply).await
+    reply::send(&bot, message.chat.id, reply).await?;
+    Ok(())
 }
 
 async fn answer_tap(bot: Bot, query: CallbackQuery, config: Arc<Config>) -> ResponseResult<()> {
@@ -183,7 +195,8 @@ async fn answer_tap(bot: Bot, query: CallbackQuery, config: Arc<Config>) -> Resp
 
 async fn answer_unknown(bot: Bot, message: Message) -> ResponseResult<()> {
     let text = "I don't know that one. Try /help.".to_string();
-    reply::send(&bot, message.chat.id, text.into()).await
+    reply::send(&bot, message.chat.id, text.into()).await?;
+    Ok(())
 }
 
 #[cfg(test)]

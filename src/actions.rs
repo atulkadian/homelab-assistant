@@ -1,4 +1,5 @@
 //! Buttons that change something: /manage for apps and /server for the server.
+//! Shutting down is not here but in shutdown.rs, because it needs more care.
 //!
 //! Each action takes two taps. The first one asks, the second one confirms.
 //! The button itself carries what to do, so the bot has nothing to remember.
@@ -20,6 +21,7 @@ use crate::{
     config::Config,
     helper, logs,
     reply::{self, Reply},
+    shutdown,
 };
 
 /// Leads to deploy/actions-helper.sh.
@@ -37,7 +39,7 @@ static LAST_CONFIRMED: AtomicI32 = AtomicI32::new(0);
 
 /// The text in it is the container's ID.
 #[derive(Debug, Clone, PartialEq)]
-enum Action {
+pub enum Action {
     Restart(String),
     Stop(String),
     Start(String),
@@ -45,7 +47,6 @@ enum Action {
     ReconnectWifi,
     ReloadWifi,
     Reboot,
-    ShutDown,
 }
 
 impl Action {
@@ -60,7 +61,6 @@ impl Action {
             Action::ReconnectWifi => "reconnect-wifi".to_string(),
             Action::ReloadWifi => "reload-wifi".to_string(),
             Action::Reboot => "reboot".to_string(),
-            Action::ShutDown => "shut-down".to_string(),
         }
     }
 
@@ -75,7 +75,6 @@ impl Action {
             "reconnect-wifi" => Action::ReconnectWifi,
             "reload-wifi" => Action::ReloadWifi,
             "reboot" => Action::Reboot,
-            "shut-down" => Action::ShutDown,
             _ => return None,
         })
     }
@@ -90,7 +89,6 @@ impl Action {
             Action::ReconnectWifi => "Reconnect Wi-Fi",
             Action::ReloadWifi => "Reload Wi-Fi driver",
             Action::Reboot => "Restart the server",
-            Action::ShutDown => "Shut down the server",
         }
     }
 
@@ -113,7 +111,7 @@ impl Action {
     }
 
     /// What will happen, shown above the confirm button. `app` is HTML.
-    fn explain(&self, app: &str, config: &Config) -> String {
+    fn explain(&self, app: &str) -> String {
         match self {
             Action::Restart(_) => format!("Restart <b>{app}</b>?"),
             Action::Stop(_) => format!("Stop <b>{app}</b>? It stays off until you start it."),
@@ -128,17 +126,10 @@ impl Action {
             Action::Reboot => {
                 "Restart the server? Every app is offline for a few minutes.".to_string()
             }
-            Action::ShutDown => {
-                let note = config
-                    .shutdown_note
-                    .as_deref()
-                    .unwrap_or("Someone has to switch it on again by hand.");
-                format!("Shut down the server? {}", escape(note))
-            }
         }
     }
 
-    /// Shown while it happens. For a restart or shutdown this is the last word.
+    /// Shown while it happens. For a restart of the server this is the last word.
     fn progress(&self, app: &str) -> String {
         match self {
             Action::Restart(_) => format!("⏳ Restarting {app}…"),
@@ -150,7 +141,6 @@ impl Action {
             Action::Reboot => {
                 "🔄 Restarting. I'll send a message when the server is back.".to_string()
             }
-            Action::ShutDown => "⏻ Shutting down.".to_string(),
         }
     }
 
@@ -165,18 +155,20 @@ impl Action {
             }
             Action::ReconnectWifi => Some("✅ Wi-Fi is connected again.".to_string()),
             Action::ReloadWifi => Some("✅ The Wi-Fi driver was reloaded.".to_string()),
-            Action::Reboot | Action::ShutDown => None,
+            Action::Reboot => None,
         }
     }
 }
 
 /// What a button does. Telegram allows 64 bytes for it.
 #[derive(Debug, PartialEq)]
-enum Button {
+pub enum Button {
     /// Show what can be done with the app that has this ID.
     App(String),
     /// Ask for confirmation.
     Ask(Action),
+    /// Stop the countdown of /shutdown.
+    CancelShutdown,
     /// Do it. The time is when the bot asked, in seconds since 1970.
     Confirm(i64, Action),
     Cancel,
@@ -189,6 +181,7 @@ impl Button {
             Button::Ask(action) => format!("ask:{}", action.code()),
             Button::Confirm(asked_at, action) => format!("do:{asked_at}:{}", action.code()),
             Button::Cancel => "cancel:".to_string(),
+            Button::CancelShutdown => "cancel-shutdown:".to_string(),
         }
     }
 
@@ -202,11 +195,12 @@ impl Button {
                 Button::Confirm(asked_at.parse().ok()?, Action::parse(code)?)
             }
             "cancel" => Button::Cancel,
+            "cancel-shutdown" => Button::CancelShutdown,
             _ => return None,
         })
     }
 
-    fn with_label(&self, label: impl Into<String>) -> InlineKeyboardButton {
+    pub fn with_label(&self, label: impl Into<String>) -> InlineKeyboardButton {
         InlineKeyboardButton::callback(label, self.data())
     }
 }
@@ -247,7 +241,6 @@ pub fn choose_server_action(config: &Config) -> Reply {
         buttons.push(ask_row(Action::ReloadWifi));
     }
     buttons.push(ask_row(Action::Reboot));
-    buttons.push(ask_row(Action::ShutDown));
     Reply {
         text: "What should I do?".to_string(),
         buttons,
@@ -267,7 +260,7 @@ pub fn backup_buttons(config: &Config) -> Vec<Vec<InlineKeyboardButton>> {
     }
 }
 
-fn actions_are_off() -> Reply {
+pub fn actions_are_off() -> Reply {
     "Actions are off. Set <code>allow_actions = true</code> in the settings file and install again."
         .to_string()
         .into()
@@ -318,6 +311,7 @@ pub async fn press(bot: &Bot, query: &CallbackQuery, config: &Config) -> Respons
                 Err(err) => Err(err),
             }
         }
+        Some(Button::CancelShutdown) => Ok(shutdown::cancel(message.id)),
         Some(Button::Cancel) => Ok("Cancelled. Nothing was changed.".to_string().into()),
         None => Ok("I don't know that button any more.".to_string().into()),
     };
@@ -332,12 +326,12 @@ pub async fn press(bot: &Bot, query: &CallbackQuery, config: &Config) -> Respons
 /// Protects against old taps. Telegram delivers a tap again if the bot stopped
 /// before confirming it. Without this, restarting the server could make it
 /// restart again and again.
-fn is_fresh(asked_at: i64, now: i64, boot_time: i64) -> bool {
+pub fn is_fresh(asked_at: i64, now: i64, boot_time: i64) -> bool {
     let age = now - asked_at;
     (0..=CONFIRM_SECONDS).contains(&age) && asked_at > boot_time
 }
 
-fn boot_time() -> i64 {
+pub fn boot_time() -> i64 {
     // If this can't be read, treat every button as too old.
     System::boot_time().map_or(i64::MAX, |seconds| seconds as i64)
 }
@@ -365,7 +359,7 @@ async fn show_app(id: &str) -> anyhow::Result<Reply> {
 
 async fn confirm(action: Action, config: &Config) -> anyhow::Result<Reply> {
     let (app, _) = prepare(&action, config).await?;
-    let text = action.explain(&app, config);
+    let text = action.explain(&app);
     let label = format!("Yes, {}", lowercase_first(action.label()));
     let yes = Button::Confirm(Utc::now().timestamp(), action);
     Ok(Reply {
@@ -393,7 +387,7 @@ async fn prepare(action: &Action, config: &Config) -> anyhow::Result<(String, St
     Ok((escape(app.name()), line))
 }
 
-async fn carry_out(line: &str) -> anyhow::Result<()> {
+pub async fn carry_out(line: &str) -> anyhow::Result<()> {
     if !Path::new(SOCKET).exists() {
         bail!("actions only work when the bot is installed as a service");
     }
@@ -415,7 +409,7 @@ mod tests {
     /// As long as the short IDs that Docker shows.
     const ID: &str = "0123456789ab";
 
-    fn every_action() -> [Action; 8] {
+    fn every_action() -> [Action; 7] {
         [
             Action::Restart(ID.to_string()),
             Action::Stop(ID.to_string()),
@@ -424,13 +418,16 @@ mod tests {
             Action::ReconnectWifi,
             Action::ReloadWifi,
             Action::Reboot,
-            Action::ShutDown,
         ]
     }
 
     #[test]
     fn buttons_survive_the_trip_through_telegram() {
-        let mut buttons = vec![Button::App(ID.to_string()), Button::Cancel];
+        let mut buttons = vec![
+            Button::App(ID.to_string()),
+            Button::Cancel,
+            Button::CancelShutdown,
+        ];
         for action in every_action() {
             buttons.push(Button::Ask(action.clone()));
             buttons.push(Button::Confirm(1_800_000_000, action));
@@ -469,17 +466,5 @@ mod tests {
         let config = Config::default();
         assert!(choose_server_action(&config).buttons.is_empty());
         assert!(backup_buttons(&config).is_empty());
-    }
-
-    #[test]
-    fn the_shutdown_note_comes_from_the_settings() {
-        let mut config = Config::default();
-        assert!(Action::ShutDown.explain("", &config).contains("by hand"));
-        config.shutdown_note = Some("It wakes at 8.".to_string());
-        assert!(
-            Action::ShutDown
-                .explain("", &config)
-                .ends_with("It wakes at 8.")
-        );
     }
 }

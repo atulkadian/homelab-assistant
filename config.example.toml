@@ -9,7 +9,7 @@ allowed_users = []
 # server from Telegram. Each one asks for confirmation first.
 allow_actions = false
 
-# What happens after a shutdown, shown before you confirm it.
+# What happens after a shutdown, shown before you do it.
 # shutdown_note = "Someone has to switch it on again by hand."
 
 # Disks to show in /status. `path` is where the disk is mounted.

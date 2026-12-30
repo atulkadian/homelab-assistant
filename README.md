@@ -27,10 +27,11 @@ Storage 2
 | `/backups` | When each backup was last made, and recent problems |
 | `/network` | Wi-Fi signal, response times, data used and Tailscale |
 | `/manage` | Buttons to restart, stop or start an app |
-| `/server` | Buttons to reconnect Wi-Fi, reload its driver, or restart or shut down the server |
+| `/server` | Buttons to reconnect Wi-Fi, reload its driver, or restart the server |
+| `/shutdown my-server` | Shuts the server down after a 30 second countdown, which you can cancel |
 | `/help` | The list of commands |
 
-`/manage` and `/server` are off until you set `allow_actions = true`. Without it, the bot only reads. With it, each action asks for confirmation first.
+`/manage`, `/server` and `/shutdown` are off until you set `allow_actions = true`. Without it, the bot only reads. With it, each action asks for confirmation first. Shutting down has no button: you type the server's name, so it can't happen by accident.
 
 The bot also sends you a message each time the server starts, so you know that it's back after a restart or a power cut.
 
@@ -73,8 +74,8 @@ Settings live in `config.toml`, which Git ignores. [`config.example.toml`](confi
 | Setting | What it does |
 |---|---|
 | `allowed_users` | Telegram user IDs that may use the bot. Everyone else is ignored |
-| `allow_actions` | Set it to `true` to allow `/manage`, `/server` and the button to back up now |
-| `shutdown_note` | What happens after a shutdown, shown before you confirm it. Useful if the server wakes by itself |
+| `allow_actions` | Set it to `true` to allow `/manage`, `/server`, `/shutdown` and the button to back up now |
+| `shutdown_note` | What happens after a shutdown, shown before you do it. Useful if the server wakes by itself |
 | `[[disks]]` | One block for each disk in `/status`, with a `name` and the `path` where it's mounted |
 | `[backups]` | Which app makes your backups, and how to recognise them in its log. Leave it out if you don't need `/backups`. With `runs_on_start = true`, it gets a button to back up now |
 
@@ -104,7 +105,7 @@ The script saves a copy on the server, so the bot can start without internet. Af
 - **Its own user:** the bot runs as a separate user with no special rights, and can't write to the system.
 - **Docker access:** anyone who controls Docker can take over the server, so the bot can't use Docker itself. Instead, systemd runs [a short script](deploy/apps-helper.sh) that can only list apps and read their logs. Only the bot can ask it.
 - **Actions:** these go through [a second script](deploy/actions-helper.sh), which runs as root but accepts only the actions it lists. The install script turns it on only if you set `allow_actions = true`. Anyone who can open your Telegram can then use it, so lock your phone and turn on two-step verification in Telegram.
-- **Old taps:** a confirm button works once, for two minutes, and never after the server has restarted. So a delayed message can't restart it again.
+- **Old messages:** a confirm button works once, for two minutes, and never after the server has restarted. The same goes for `/shutdown`. So a delayed message can't restart the server or shut it down again.
 - **Secrets in logs:** `/logs` hides passwords, tokens and long keys, but it can't recognise every secret. Bot chats aren't end-to-end encrypted, so don't use `/logs` for apps that log sensitive data.
 
 ## About the power numbers
@@ -135,6 +136,7 @@ Use a second bot for this if the first is running on a server.
 | `src/backups.rs` | `/backups` |
 | `src/network.rs` | `/network` |
 | `src/actions.rs` | `/manage`, `/server` and their buttons |
+| `src/shutdown.rs` | `/shutdown` and its countdown |
 | `src/helper.rs` | Talks to the scripts that run as root |
 | `src/reply.rs` | Sends messages, and tries again when Telegram can't be reached |
 | `src/startup.rs` | The message when the server starts |
