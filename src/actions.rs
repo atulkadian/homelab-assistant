@@ -311,7 +311,7 @@ pub async fn press(bot: &Bot, query: &CallbackQuery, config: &Config) -> Respons
                 Err(err) => Err(err),
             }
         }
-        Some(Button::CancelShutdown) => Ok(shutdown::cancel(message.id)),
+        Some(Button::CancelShutdown) => Ok(shutdown::cancel(message.id).await),
         Some(Button::Cancel) => Ok("Cancelled. Nothing was changed.".to_string().into()),
         None => Ok("I don't know that button any more.".to_string().into()),
     };

@@ -8,7 +8,11 @@ use std::{
 
 use chrono::Utc;
 use sysinfo::System;
-use teloxide::{prelude::*, types::MessageId, utils::html::escape};
+use teloxide::{RequestError, prelude::*, types::MessageId, utils::html::escape};
+use tokio::{
+    sync::Mutex,
+    time::{Instant, sleep, sleep_until, timeout, timeout_at},
+};
 use tracing::{error, info};
 
 use crate::{
@@ -21,6 +25,13 @@ const COUNTDOWN: Duration = Duration::from_secs(30);
 
 /// The message that shows the countdown, or 0 while there is none.
 static COUNTING_DOWN: AtomicI32 = AtomicI32::new(0);
+
+/// Held while the seconds in the message are being changed. "Cancel" waits for
+/// it, or a late change could put the countdown back over "Cancelled".
+static UPDATING: Mutex<()> = Mutex::const_new(());
+
+/// Also the longest that "Cancel" has to wait before it answers.
+const UPDATE_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// `Ok` when the countdown may start, and otherwise the reply that says why not.
 /// `sent_at` is when you sent the command, in seconds since 1970.
@@ -61,18 +72,15 @@ fn instructions(server_name: &str, config: &Config) -> String {
 
 /// Shows a cancel button and shuts down unless someone presses it in time.
 pub async fn count_down(bot: Bot, chat_id: ChatId) -> ResponseResult<()> {
-    let seconds = COUNTDOWN.as_secs();
-    let question = Reply {
-        text: format!("⚠️ Shutting down in {seconds} seconds."),
-        buttons: vec![vec![Button::CancelShutdown.with_label("Cancel")]],
-    };
-    let message = reply::send(&bot, chat_id, question).await?;
+    let message = reply::send(&bot, chat_id, time_left(COUNTDOWN.as_secs())).await?;
+    let end = Instant::now() + COUNTDOWN;
     COUNTING_DOWN.store(message.id.0, Ordering::SeqCst);
 
     // The wait is a task of its own, so that the bot can hear "Cancel" meanwhile.
     // If the bot stops during the wait, the server stays on.
     tokio::spawn(async move {
-        tokio::time::sleep(COUNTDOWN).await;
+        show_seconds(&bot, chat_id, message.id, end).await;
+        sleep_until(end).await;
         if !take(message.id) {
             return; // cancelled, or a newer countdown took over
         }
@@ -91,12 +99,45 @@ pub async fn count_down(bot: Bot, chat_id: ChatId) -> ResponseResult<()> {
     Ok(())
 }
 
-pub fn cancel(message_id: MessageId) -> Reply {
+fn time_left(seconds: u64) -> Reply {
+    let unit = if seconds == 1 { "second" } else { "seconds" };
+    Reply {
+        text: format!("⚠️ Shutting down in {seconds} {unit}."),
+        buttons: vec![vec![Button::CancelShutdown.with_label("Cancel")]],
+    }
+}
+
+/// Changes the message every second until the countdown ends or is cancelled.
+/// The end doesn't move if Telegram is slow: this skips seconds to catch up.
+async fn show_seconds(bot: &Bot, chat_id: ChatId, message_id: MessageId, end: Instant) {
+    for seconds in (1..COUNTDOWN.as_secs()).rev() {
+        let due = end - Duration::from_secs(seconds);
+        sleep_until(due).await;
+        if due.elapsed() >= Duration::from_secs(1) {
+            continue;
+        }
+
+        let updating = UPDATING.lock().await;
+        if COUNTING_DOWN.load(Ordering::SeqCst) != message_id.0 {
+            return;
+        }
+        let update = reply::edit_once(bot, chat_id, message_id, time_left(seconds));
+        let result = timeout(UPDATE_TIMEOUT, update).await;
+        drop(updating);
+
+        if let Ok(Err(RequestError::RetryAfter(wait))) = result {
+            let _ = timeout_at(end, sleep(wait.duration())).await;
+        }
+    }
+}
+
+pub async fn cancel(message_id: MessageId) -> Reply {
     let text = if take(message_id) {
         "Cancelled. The server stays on."
     } else {
         "That countdown is already over."
     };
+    let _ = UPDATING.lock().await;
     text.to_string().into()
 }
 

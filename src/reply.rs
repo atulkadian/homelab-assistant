@@ -53,15 +53,35 @@ pub async fn edit(
     message_id: MessageId,
     reply: Reply,
 ) -> ResponseResult<()> {
-    let request = bot
-        .edit_message_text(chat_id, message_id, reply.text)
-        .parse_mode(ParseMode::Html)
-        .reply_markup(InlineKeyboardMarkup::new(reply.buttons));
+    let request = edit_request(bot, chat_id, message_id, reply);
     // Changing a message twice does no harm, so try again after any failure.
     match with_retries(request, |_| true).await {
         Ok(_) | Err(RequestError::Api(ApiError::MessageNotModified)) => Ok(()),
         Err(err) => Err(err),
     }
+}
+
+/// Like `edit`, but gives up at the first failure. For changes that the next one
+/// replaces anyway.
+pub async fn edit_once(
+    bot: &Bot,
+    chat_id: ChatId,
+    message_id: MessageId,
+    reply: Reply,
+) -> ResponseResult<()> {
+    edit_request(bot, chat_id, message_id, reply).await?;
+    Ok(())
+}
+
+fn edit_request(
+    bot: &Bot,
+    chat_id: ChatId,
+    message_id: MessageId,
+    reply: Reply,
+) -> <Bot as Requester>::EditMessageText {
+    bot.edit_message_text(chat_id, message_id, reply.text)
+        .parse_mode(ParseMode::Html)
+        .reply_markup(InlineKeyboardMarkup::new(reply.buttons))
 }
 
 /// `R` stands for any kind of request, so sending and editing share this.
@@ -79,6 +99,8 @@ where
                 warn!("could not reach Telegram, trying again in {seconds} seconds");
                 tokio::time::sleep(Duration::from_secs(seconds)).await;
             }
+            // Too many messages at once. Telegram did nothing and says how long to wait.
+            Err(RequestError::RetryAfter(wait)) => tokio::time::sleep(wait.duration()).await,
             result => return result,
         }
     }
