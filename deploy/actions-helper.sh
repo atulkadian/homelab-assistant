@@ -59,7 +59,8 @@ case $action in
     ;;
   reconnect-wifi) connect_wifi && echo ok ;;
   reload-wifi) reload_wifi_driver && echo ok ;;
-  reboot) systemctl reboot && echo ok ;;
-  shut-down) systemctl poweroff && echo ok ;;
+  # "ok" comes first here, because this script may be stopped before the end.
+  reboot) echo ok; systemctl reboot ;;
+  shut-down) echo ok; systemctl poweroff ;;
   *) echo "Unknown action." ;;
 esac
