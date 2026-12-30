@@ -1,0 +1,10 @@
+# The settings for my own server. deploy/install.sh copies this file there.
+# The bot token and my Telegram user ID are in Doppler, not here.
+
+[[disks]]
+name = "Storage 1 (SSD)"
+path = "/"
+
+[[disks]]
+name = "Storage 2 (HDD)"
+path = "/mnt/storage"

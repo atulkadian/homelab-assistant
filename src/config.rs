@@ -5,11 +5,15 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 use serde::Deserialize;
 
+/// Adds allowed users without writing them in the file, such as "123,456".
+const ALLOWED_USERS_VARIABLE: &str = "HOMELAB_ASSISTANT_ALLOWED_USERS";
+
 /// serde fills this in from the TOML file, matching keys to field names.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)] // a mistyped key is an error, not silently ignored
 pub struct Config {
     /// Telegram user IDs that may use the bot.
+    #[serde(default)]
     pub allowed_users: Vec<u64>,
     /// Disks to show in /status.
     #[serde(default = "default_disks")]
@@ -38,8 +42,21 @@ impl Config {
         // `?` returns early on an error; `with_context` adds which file it was.
         let text = std::fs::read_to_string(path)
             .with_context(|| format!("could not read {}", path.display()))?;
-        toml::from_str(&text).with_context(|| format!("mistake in {}", path.display()))
+        let mut config: Self =
+            toml::from_str(&text).with_context(|| format!("mistake in {}", path.display()))?;
+
+        if let Ok(list) = std::env::var(ALLOWED_USERS_VARIABLE) {
+            let users = parse_users(&list)
+                .with_context(|| format!("mistake in {ALLOWED_USERS_VARIABLE}"))?;
+            config.allowed_users.extend(users);
+        }
+        Ok(config)
     }
+}
+
+/// Turns "123, 456" into numbers. `collect` stops at the first one that isn't.
+fn parse_users(list: &str) -> Result<Vec<u64>, std::num::ParseIntError> {
+    list.split(',').map(|id| id.trim().parse()).collect()
 }
 
 #[cfg(test)]
@@ -62,5 +79,18 @@ mod tests {
     #[test]
     fn mistyped_keys_are_rejected() {
         assert!(toml::from_str::<Config>("allowed_users = [1]\ndisk = []").is_err());
+    }
+
+    #[test]
+    fn every_server_file_is_valid() {
+        for entry in std::fs::read_dir("servers").unwrap() {
+            Config::load(entry.unwrap().path()).unwrap();
+        }
+    }
+
+    #[test]
+    fn users_are_separated_by_commas() {
+        assert_eq!(parse_users("123, 456"), Ok(vec![123, 456]));
+        assert!(parse_users("123,someone").is_err());
     }
 }

@@ -34,32 +34,21 @@ This works on a Mac too, except for the battery, charger and power use, which ar
 
 ## Install on a server
 
-Run these on the server, in this folder. The service uses systemd.
+The server needs Docker and systemd. The bot is built inside Docker, so the server doesn't need Rust.
 
-```sh
-cargo build --release
-sudo install -m 755 target/release/homelab-assistant /usr/local/bin/
-sudo install -d /etc/homelab-assistant
-sudo install -m 644 config.example.toml /etc/homelab-assistant/config.toml
-sudo install -m 600 /dev/null /etc/homelab-assistant/token.env
-sudo install -m 644 deploy/*.service deploy/*.socket /etc/systemd/system/
-sudo install -D -m 644 deploy/sysusers.conf /etc/sysusers.d/homelab-assistant.conf
-sudo systemd-sysusers
-```
+1. Copy `config.example.toml` to `servers/your-server.toml` and list your disks there. `servers/homelab.toml` is mine.
+2. Save the bot token and your Telegram user ID in one of these two places:
+   - **[Doppler](https://www.doppler.com):** make a project called `homelab-assistant`. In its `prd` config, set `TELOXIDE_TOKEN` and `HOMELAB_ASSISTANT_ALLOWED_USERS`. Separate several IDs with commas.
+   - **A file on the server:** run `sudo mkdir -p /etc/homelab-assistant`, then `sudoedit /etc/homelab-assistant/token.env`, and add both as `NAME=value` lines. Then run `sudo chmod 600 /etc/homelab-assistant/token.env`.
+3. On the server, in this folder, run:
 
-Set your ID and disks in `/etc/homelab-assistant/config.toml`. Then run `sudoedit /etc/homelab-assistant/token.env` and add one line:
+   ```sh
+   ./deploy/install.sh servers/your-server.toml
+   ```
 
-```
-TELOXIDE_TOKEN=your-token
-```
+To update, run `git pull` and then the same command. Do that after changing a secret in Doppler too, because the bot uses a copy saved on the server. That way it can start while the internet is down.
 
-Start it, and follow the log:
-
-```sh
-sudo systemctl daemon-reload
-sudo systemctl enable --now homelab-assistant-apps.socket homelab-assistant
-journalctl -u homelab-assistant -f
-```
+To follow the log, run `journalctl -u homelab-assistant -f`.
 
 The bot runs as its own user with no special rights, and starts again by itself if it stops or the internet is down.
 
@@ -78,6 +67,8 @@ Without that socket, such as when you try the bot by hand, it runs `docker ps` i
 | `src/config.rs` | Reads the settings file |
 | `src/status.rs` | Reads the numbers for `/status` and writes the message |
 | `src/power.rs` | Reads the battery, charger and power use |
+| `deploy/` | The install script and the systemd files |
+| `servers/` | Settings for real servers |
 
 To add a command, add it to the `Command` enum in `main.rs`. The compiler then points to the `match` in `answer_command` that needs a reply for it.
 
