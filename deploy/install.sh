@@ -2,37 +2,53 @@
 # Builds the bot, then installs it as a service or updates it.
 # Run it as your normal user. It uses sudo where it needs to.
 #
-#   ./deploy/install.sh                      my server
-#   ./deploy/install.sh servers/yours.toml   another server
+#   ./deploy/install.sh                  uses config.toml
+#   ./deploy/install.sh path/to/file     uses another settings file
 #
-# If Doppler is set up, the bot token comes from there: from the project
-# `server`, or the one named in DOPPLER_PROJECT. Otherwise the script uses the
-# token already in /etc/homelab-assistant/token.env.
+# To take the bot token from Doppler, set DOPPLER_PROJECT. See the README.
 
 set -euo pipefail
 
-config=$(realpath "${1:-"$(dirname "$0")/../servers/homelab.toml"}")
-[[ -f $config ]] || { echo "There is no file $config." >&2; exit 1; }
+config=${1:+$(realpath "$1")}
 cd "$(dirname "$0")/.."
 
+own_server=no
+if [[ -z $config && -f config.toml ]]; then
+  config=config.toml
+elif [[ -z $config ]]; then
+  # Without a config.toml, this sets up the server that this repo belongs to.
+  own_server=yes
+  config=servers/homelab.toml
+  DOPPLER_PROJECT=${DOPPLER_PROJECT:-server}
+fi
+[[ -f $config ]] || { echo "There is no file $config." >&2; exit 1; }
+echo "== Using the settings in $config"
+
 etc=/etc/homelab-assistant
-project=${DOPPLER_PROJECT:-server}
-environment=${DOPPLER_CONFIG:-prd}
+save_token() { # writes what it reads to a file that only root can read
+  sudo sh -c "umask 077; cat > $etc/token.env.new && mv $etc/token.env.new $etc/token.env"
+}
 
 echo "== Getting the token"
 sudo mkdir -p "$etc"
 # Fetched now and not at every start, so the bot can start without internet.
-if command -v doppler >/dev/null &&
+if [[ -n ${DOPPLER_PROJECT:-} ]] && command -v doppler >/dev/null &&
   secrets=$(doppler secrets download --no-file --no-fallback --format env \
-    --project "$project" --config "$environment") &&
+    --project "$DOPPLER_PROJECT" --config "${DOPPLER_CONFIG:-prd}") &&
   grep -q '^TELOXIDE_TOKEN=' <<<"$secrets"; then
-  grep -E '^(TELOXIDE_TOKEN|HOMELAB_ASSISTANT_ALLOWED_USERS)=' <<<"$secrets" |
-    sudo sh -c "umask 077; cat > $etc/token.env.new && mv $etc/token.env.new $etc/token.env"
+  grep -E '^(TELOXIDE_TOKEN|HOMELAB_ASSISTANT_ALLOWED_USERS)=' <<<"$secrets" | save_token
   echo "Saved from Doppler."
 elif sudo test -s "$etc/token.env"; then
-  echo "Doppler didn't give a token. Keeping the one already on this server."
+  echo "Keeping the token that is already on this server."
+elif [[ $own_server == yes ]]; then
+  echo "Copy config.example.toml to config.toml, change it, and run this again." >&2
+  exit 1
+elif [[ -t 0 ]]; then
+  read -rsp "Paste the bot token from BotFather (it won't show): " token
+  echo
+  echo "TELOXIDE_TOKEN=$token" | save_token
 else
-  echo "No token found. See \"Install on a server\" in the README." >&2
+  echo "No token found. Run this in a terminal, so it can ask for one." >&2
   exit 1
 fi
 
@@ -56,6 +72,7 @@ echo "== Installing the bot"
 sudo systemctl stop homelab-assistant 2>/dev/null || true
 sudo install -m 755 target/release/homelab-assistant /usr/local/bin/homelab-assistant
 sudo install -m 644 "$config" "$etc/config.toml"
+sudo install -D -m 755 deploy/apps-helper.sh /usr/local/lib/homelab-assistant/apps-helper.sh
 sudo install -m 644 deploy/*.service deploy/*.socket /etc/systemd/system/
 sudo install -D -m 644 deploy/sysusers.conf /etc/sysusers.d/homelab-assistant.conf
 sudo systemd-sysusers
