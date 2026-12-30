@@ -2,25 +2,22 @@
 # Builds the bot, then installs it as a service or updates it.
 # Run it as your normal user. It uses sudo where it needs to.
 #
-#   ./deploy/install.sh servers/homelab.toml
+#   ./deploy/install.sh                      my server
+#   ./deploy/install.sh servers/yours.toml   another server
 #
-# If Doppler is set up, the bot token comes from there. Otherwise the script
-# uses the token already in /etc/homelab-assistant/token.env.
+# If Doppler is set up, the bot token comes from there: from the project
+# `server`, or the one named in DOPPLER_PROJECT. Otherwise the script uses the
+# token already in /etc/homelab-assistant/token.env.
 
 set -euo pipefail
 
-config=${1:?"Usage: $0 path/to/config.toml"}
-config=$(realpath "$config")
+config=$(realpath "${1:-"$(dirname "$0")/../servers/homelab.toml"}")
+[[ -f $config ]] || { echo "There is no file $config." >&2; exit 1; }
 cd "$(dirname "$0")/.."
 
 etc=/etc/homelab-assistant
-project=${DOPPLER_PROJECT:-homelab-assistant}
+project=${DOPPLER_PROJECT:-server}
 environment=${DOPPLER_CONFIG:-prd}
-
-echo "== Building (slow the first time)"
-# Inside Docker, so the server doesn't need Rust.
-docker run --rm -u "$(id -u):$(id -g)" -e CARGO_HOME=/src/target/cargo \
-  -v "$PWD":/src -w /src rust:1-slim-trixie cargo build --release --locked
 
 echo "== Getting the token"
 sudo mkdir -p "$etc"
@@ -39,7 +36,22 @@ else
   exit 1
 fi
 
-echo "== Installing"
+# The bot is built inside Docker, so the server doesn't need Rust.
+if ! command -v docker >/dev/null; then
+  echo "== Installing Docker, with its official script"
+  mkdir -p target
+  curl -fsSL https://get.docker.com -o target/get-docker.sh
+  sudo sh target/get-docker.sh
+fi
+docker=(docker)
+# A user who isn't in the docker group needs sudo.
+docker info >/dev/null 2>&1 || docker=(sudo docker)
+
+echo "== Building (slow the first time)"
+"${docker[@]}" run --rm -u "$(id -u):$(id -g)" -e CARGO_HOME=/src/target/cargo \
+  -v "$PWD":/src -w /src rust:1-slim-trixie cargo build --release --locked
+
+echo "== Installing the bot"
 # Stopped first, so that systemd can create the bot's user.
 sudo systemctl stop homelab-assistant 2>/dev/null || true
 sudo install -m 755 target/release/homelab-assistant /usr/local/bin/homelab-assistant

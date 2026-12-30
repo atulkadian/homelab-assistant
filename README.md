@@ -34,17 +34,19 @@ This works on a Mac too, except for the battery, charger and power use, which ar
 
 ## Install on a server
 
-The server needs Docker and systemd. The bot is built inside Docker, so the server doesn't need Rust.
+You need a Linux server with systemd, such as Ubuntu. The script installs Docker if it's missing and builds the bot inside it, so the server doesn't need Rust.
 
 1. Copy `config.example.toml` to `servers/your-server.toml` and list your disks there. `servers/homelab.toml` is mine.
 2. Save the bot token and your Telegram user ID in one of these two places:
-   - **[Doppler](https://www.doppler.com):** make a project called `homelab-assistant`. In its `prd` config, set `TELOXIDE_TOKEN` and `HOMELAB_ASSISTANT_ALLOWED_USERS`. Separate several IDs with commas.
+   - **[Doppler](https://www.doppler.com):** sign in on the server with `doppler login`. In the `prd` config of any project, set `TELOXIDE_TOKEN` and `HOMELAB_ASSISTANT_ALLOWED_USERS`. Separate several IDs with commas.
    - **A file on the server:** run `sudo mkdir -p /etc/homelab-assistant`, then `sudoedit /etc/homelab-assistant/token.env`, and add both as `NAME=value` lines. Then run `sudo chmod 600 /etc/homelab-assistant/token.env`.
 3. On the server, in this folder, run:
 
    ```sh
-   ./deploy/install.sh servers/your-server.toml
+   DOPPLER_PROJECT=your-project ./deploy/install.sh servers/your-server.toml
    ```
+
+   Leave out `DOPPLER_PROJECT` if you use the file. With no options at all, `./deploy/install.sh` installs my server's settings.
 
 To update, run `git pull` and then the same command. Do that after changing a secret in Doppler too, because the bot uses a copy saved on the server. That way it can start while the internet is down.
 
