@@ -1,22 +1,76 @@
-//! Tells you when the server is back after it was off or had no internet.
+//! Tells you when the server is back after an outage, with the likely cause,
+//! and when it goes on battery or gets power again.
 //!
-//! The bot can't send anything during an outage. So it writes down when it last
-//! reached Telegram, and looks at that time when the connection returns.
+//! The bot can't send anything during an outage. So it keeps notes in a file:
+//! when it last reached Telegram, when the server ran on battery, and whether
+//! the router answered. When the connection returns, it sums them up.
 
 use std::{fs, path::Path, sync::Arc, time::Duration};
 
 use anyhow::Context;
 use chrono::{Local, TimeZone, Utc};
+use serde::{Deserialize, Serialize};
 use sysinfo::System;
-use teloxide::{prelude::*, utils::html::escape};
+use teloxide::{RequestError, prelude::*, utils::html::escape};
 use tracing::{info, warn};
 
-use crate::{actions, config::Config, reply, status::format_duration};
+use crate::{
+    actions,
+    config::Config,
+    network,
+    power::{self, Power},
+    reply,
+    status::format_duration,
+};
 
-const CHECK_EVERY: Duration = Duration::from_secs(30);
+/// How often to look at the charger. Often, because a short power cut is enough
+/// to restart a router.
+const CHECK_POWER_EVERY: Duration = Duration::from_secs(2);
 
-/// Shorter gaps are too common to be worth a message.
+/// How many looks at the charger there are between two connection checks.
+const POWER_CHECKS: u32 = 15;
+
+/// In seconds. Shorter gaps are too common to be worth a message.
 const SHORTEST_OUTAGE: i64 = 2 * 60;
+
+/// In seconds. A change of power that is shorter gets no message.
+const POWER_CHANGE: i64 = 60;
+
+/// With fewer checks than this, the server was off for most of the outage.
+const ENOUGH_CHECKS: u32 = 4;
+
+/// What the bot has seen. All times are in seconds since 1970.
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+struct Notes {
+    last_online: i64,
+    /// The first and last time that the server was seen on battery.
+    on_battery: Option<(i64, i64)>,
+    /// Checks during this outage in which the router did or didn't answer.
+    router_answered: u32,
+    router_silent: u32,
+    /// Whether the last message said that the server is on battery.
+    said_on_battery: bool,
+}
+
+impl Notes {
+    fn note_power(&mut self, power: &Power, now: i64) {
+        if power.plugged_in != Some(false) {
+            return;
+        }
+        // Several power cuts in one outage count as one.
+        let start = match self.on_battery {
+            Some((start, _)) if self.had_power_cut() => start,
+            _ => now,
+        };
+        self.on_battery = Some((start, now));
+    }
+
+    /// Whether the power was gone during this outage, or just before it.
+    fn had_power_cut(&self) -> bool {
+        self.on_battery
+            .is_some_and(|(_, end)| end >= self.last_online - SHORTEST_OUTAGE)
+    }
+}
 
 /// Runs for as long as the bot does.
 pub async fn watch(bot: Bot, config: Arc<Config>) {
@@ -24,50 +78,85 @@ pub async fn watch(bot: Bot, config: Arc<Config>) {
     let Some(folder) = std::env::var_os("STATE_DIRECTORY") else {
         return; // not running as a service
     };
-    let file = Path::new(&folder).join("last-online");
+    let file = Path::new(&folder).join("outage.json");
+    // There is no file the first time, and then there is nothing to report.
+    let mut notes = load(&file).unwrap_or_else(|| Notes {
+        last_online: Utc::now().timestamp(),
+        ..Notes::default()
+    });
+
     loop {
-        // Any small request works as a check.
-        if bot.get_me().await.is_ok()
-            && let Err(err) = note_online(&bot, &config, &file).await
-        {
-            warn!("could not report the outage, trying again soon: {err:#}");
+        if let Err(err) = check_connection(&bot, &config, &mut notes).await {
+            warn!("could not send an alert, trying again soon: {err}");
         }
-        tokio::time::sleep(CHECK_EVERY).await;
+        if let Err(err) = save(&file, &notes) {
+            warn!("could not save the notes about outages: {err:#}");
+        }
+        for _ in 0..POWER_CHECKS {
+            notes.note_power(&read_power(), Utc::now().timestamp());
+            tokio::time::sleep(CHECK_POWER_EVERY).await;
+        }
     }
 }
 
-async fn note_online(bot: &Bot, config: &Config, file: &Path) -> anyhow::Result<()> {
-    let now = Utc::now().timestamp();
-    // There is no file the first time, and then there is nothing to report.
-    let last_online = fs::read_to_string(file)
-        .ok()
-        .and_then(|text| text.trim().parse().ok());
-    if let Some(last_online) = last_online
-        && let Some(text) = describe(last_online, now, actions::boot_time())
-    {
-        info!("back after {} seconds", now - last_online);
-        tell_everyone(bot, config, &text).await?;
+async fn check_connection(bot: &Bot, config: &Config, notes: &mut Notes) -> ResponseResult<()> {
+    let power = read_power();
+    notes.note_power(&power, Utc::now().timestamp());
+
+    // Any small request works as a check.
+    if bot.get_me().await.is_err() {
+        if network::router_answers().await {
+            notes.router_answered += 1;
+        } else {
+            notes.router_silent += 1;
+        }
+        return Ok(());
     }
-    // Last, so that a message that failed is tried again.
-    save(file, now)
+
+    let now = Utc::now().timestamp();
+    if let Some(text) = summarise(notes, &power, now, actions::boot_time()) {
+        info!("back after {} seconds: {notes:?}", now - notes.last_online);
+        tell_everyone(bot, config, &text).await?;
+        // This message says how the power is now, so it needs no other one.
+        notes.said_on_battery = power.plugged_in == Some(false);
+    }
+    // After the message, so that one that failed is tried again.
+    notes.last_online = now;
+    notes.router_answered = 0;
+    notes.router_silent = 0;
+
+    if let Some(text) = power_change(notes, &power, now) {
+        tell_everyone(bot, config, &text).await?;
+        notes.said_on_battery = !notes.said_on_battery;
+    }
+    Ok(())
+}
+
+fn read_power() -> Power {
+    power::read(Path::new(power::POWER_SUPPLY_DIR))
+}
+
+fn load(file: &Path) -> Option<Notes> {
+    serde_json::from_str(&fs::read_to_string(file).ok()?).ok()
 }
 
 /// Writes a new file and then swaps it in, so a power cut can't leave half a file.
-fn save(file: &Path, time: i64) -> anyhow::Result<()> {
+fn save(file: &Path, notes: &Notes) -> anyhow::Result<()> {
     let new_file = file.with_extension("new");
-    fs::write(&new_file, time.to_string())?;
-    fs::rename(&new_file, file).context("could not save the time")
+    fs::write(&new_file, serde_json::to_string(notes)?)?;
+    fs::rename(&new_file, file).context("could not replace the old file")
 }
 
+/// `text` is HTML, with `SERVER` where the name of the server goes.
 async fn tell_everyone(bot: &Bot, config: &Config, text: &str) -> ResponseResult<()> {
     let host_name = System::host_name().unwrap_or_else(|_| "The server".to_string());
-    let text = format!("🟢 <b>{}</b> {text}", escape(&host_name));
+    let text = text.replace("SERVER", &format!("<b>{}</b>", escape(&host_name)));
     for user in &config.allowed_users {
         // In a private chat, the chat has the same ID as the person.
         let chat_id = ChatId(*user as i64);
         match reply::send(bot, chat_id, text.clone().into()).await {
             // Someone who never wrote to the bot can't get messages from it.
-            Err(teloxide::RequestError::Api(err)) => warn!("could not tell {user}: {err}"),
+            Err(RequestError::Api(err)) => warn!("could not tell {user}: {err}"),
             result => {
                 result?;
             }
@@ -76,69 +165,257 @@ async fn tell_everyone(bot: &Bot, config: &Config, text: &str) -> ResponseResult
     Ok(())
 }
 
-/// What to say, if anything. All times are in seconds since 1970.
-fn describe(last_online: i64, now: i64, boot_time: i64) -> Option<String> {
-    let gap = now - last_online;
-    let restarted = boot_time > last_online && boot_time <= now;
-    if !restarted && gap < SHORTEST_OUTAGE {
+/// The message when the server goes on battery or gets power again. This looks at
+/// the charger, because a full battery can stop charging while plugged in.
+fn power_change(notes: &Notes, power: &Power, now: i64) -> Option<String> {
+    let (start, end) = notes.on_battery?;
+    let mut text = match (power.plugged_in?, notes.said_on_battery) {
+        (false, false) if now - start >= POWER_CHANGE => {
+            format!(
+                "🔋 SERVER lost power at {} and runs on battery",
+                clock(start, now)
+            )
+        }
+        (true, true) if now - end >= POWER_CHANGE => {
+            let duration = format_duration((end - start).max(60) as u64);
+            format!("🔌 SERVER has power again, after {duration} on battery")
+        }
+        _ => return None,
+    };
+    if let Some(battery) = &power.battery {
+        text += &format!("\nBattery now: {}%", battery.percent);
+    }
+    Some(text)
+}
+
+/// The message about an outage, or `None` if there was none.
+fn summarise(notes: &Notes, power: &Power, now: i64, boot_time: i64) -> Option<String> {
+    let start = notes.last_online;
+    let restarted = boot_time > start && boot_time <= now;
+    if !restarted && now - start < SHORTEST_OUTAGE {
         return None;
     }
-    let what = if restarted {
-        "has started and is online."
+
+    let duration = format_duration((now - start).max(60) as u64);
+    let mut text = format!(
+        "🟢 SERVER is back online\nOffline for {duration}, from {} to {}\n\n",
+        clock(start, now),
+        clock(now, now)
+    );
+    text += &likely_cause(notes, power, now, restarted);
+    text += &if restarted {
+        format!("\nThe server started at {}.", clock(boot_time, now))
     } else {
-        "is online again. It stayed on, but had no internet."
+        "\nThe server stayed on the whole time.".to_string()
     };
-    let since = Local.timestamp_opt(last_online, 0).single()?;
-    Some(format!(
-        "{what}\nOffline for {}, since {}.",
-        format_duration(gap.max(60) as u64),
-        since.format("%-d %b, %H:%M")
-    ))
+    if let Some(battery) = &power.battery {
+        let charger = match power.plugged_in {
+            Some(true) => ", plugged in",
+            Some(false) => ", ⚠️ not plugged in",
+            None => "",
+        };
+        text += &format!("\nBattery now: {}%{charger}", battery.percent);
+    }
+    Some(text)
+}
+
+fn likely_cause(notes: &Notes, power: &Power, now: i64, restarted: bool) -> String {
+    if let Some((start, end)) = notes.on_battery
+        && notes.had_power_cut()
+    {
+        let until = if power.plugged_in == Some(false) {
+            "and still is".to_string()
+        } else {
+            format!("until about {}", clock(end, now))
+        };
+        return format!(
+            "⚡ Likely cause: <b>power failure</b>\n\
+            The server was on battery from about {} {until}.",
+            clock(start, now)
+        );
+    }
+
+    let checks = notes.router_answered + notes.router_silent;
+    if restarted && checks < ENOUGH_CHECKS {
+        return match power.plugged_in {
+            Some(_) => {
+                "🔄 Likely cause: <b>the server was off or restarting</b>\nI saw no power failure."
+            }
+            None => "🔄 Likely cause: <b>the server was off</b>, from a restart or a power failure",
+        }
+        .to_string();
+    }
+    let mut text = if notes.router_answered > notes.router_silent {
+        "🌐 Likely cause: <b>internet outage</b>\nThe router answered, but the internet didn't."
+    } else {
+        "📶 Likely cause: <b>Wi-Fi or the router</b>\nThe server couldn't reach the router."
+    }
+    .to_string();
+    if power.plugged_in.is_some() {
+        text += " I saw no power failure.";
+    }
+    text
+}
+
+/// Such as "14:05", or "30 Dec, 14:05" for another day.
+fn clock(time: i64, now: i64) -> String {
+    let local = |time| Local.timestamp_opt(time, 0).single();
+    let (Some(time), Some(now)) = (local(time), local(now)) else {
+        return "an unknown time".to_string();
+    };
+    let format = if time.date_naive() == now.date_naive() {
+        "%H:%M"
+    } else {
+        "%-d %b, %H:%M"
+    };
+    time.format(format).to_string()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const HOUR: i64 = 60 * 60;
+    const MINUTE: i64 = 60;
+    /// The outage in these tests starts here.
+    const START: i64 = 1_800_000_000;
+    const LONG_AGO: i64 = START - 100_000;
+
+    fn plugged_in(plugged_in: bool) -> Power {
+        Power {
+            battery: None,
+            plugged_in: Some(plugged_in),
+        }
+    }
+
+    fn notes(router_answered: u32, router_silent: u32) -> Notes {
+        Notes {
+            last_online: START,
+            on_battery: None,
+            router_answered,
+            router_silent,
+            said_on_battery: false,
+        }
+    }
+
+    fn summary(notes: &Notes, minutes: i64, boot_time: i64) -> String {
+        let now = START + minutes * MINUTE;
+        summarise(notes, &plugged_in(true), now, boot_time).unwrap()
+    }
 
     #[test]
     fn says_nothing_about_a_short_gap() {
-        assert_eq!(describe(50_000, 50_030, 1_000), None);
+        let text = summarise(&notes(0, 1), &plugged_in(true), START + 60, LONG_AGO);
+        assert_eq!(text, None);
     }
 
     #[test]
-    fn reports_lost_internet() {
-        let text = describe(50_000, 50_000 + 2 * HOUR, 1_000).unwrap();
-        assert!(text.contains("stayed on"), "{text}");
+    fn recognises_an_internet_outage() {
+        let text = summary(&notes(20, 1), 120, LONG_AGO);
+        assert!(text.contains("internet outage"), "{text}");
         assert!(text.contains("Offline for 2h 0m"), "{text}");
+        assert!(text.contains("stayed on"), "{text}");
     }
 
     #[test]
-    fn reports_a_start_long_after_it_happened() {
-        // The server started after an hour, but the internet took three more.
-        let text = describe(50_000, 50_000 + 4 * HOUR, 50_000 + HOUR).unwrap();
-        assert!(text.contains("has started"), "{text}");
-        assert!(text.contains("Offline for 4h 0m"), "{text}");
+    fn recognises_a_problem_with_the_router() {
+        let text = summary(&notes(1, 20), 30, LONG_AGO);
+        assert!(text.contains("Wi-Fi or the router"), "{text}");
+        assert!(text.contains("no power failure"), "{text}");
+    }
+
+    #[test]
+    fn recognises_a_power_failure_that_starts_later() {
+        // The router stops first, and the server's own power 35 minutes later.
+        let mut notes = notes(0, 40);
+        for minute in 35..50 {
+            notes.note_power(&plugged_in(false), START + minute * MINUTE);
+        }
+        assert_eq!(
+            notes.on_battery,
+            Some((START + 35 * MINUTE, START + 49 * MINUTE))
+        );
+        let text = summary(&notes, 50, LONG_AGO);
+        assert!(text.contains("power failure</b>"), "{text}");
+        assert!(text.contains("stayed on"), "{text}");
+    }
+
+    #[test]
+    fn recognises_a_power_failure_that_turned_the_server_off() {
+        let mut notes = notes(0, 10);
+        notes.note_power(&plugged_in(false), START + 5);
+        let text = summary(&notes, 240, START + 200 * MINUTE);
+        assert!(text.contains("power failure</b>"), "{text}");
+        assert!(text.contains("The server started at"), "{text}");
+    }
+
+    #[test]
+    fn an_old_power_failure_is_not_the_cause() {
+        let mut notes = notes(20, 0);
+        notes.on_battery = Some((START - 5_000, START - 4_000));
+        assert!(summary(&notes, 30, LONG_AGO).contains("internet outage"));
+
+        // A new one starts from zero.
+        notes.note_power(&plugged_in(false), START + 60);
+        assert_eq!(notes.on_battery, Some((START + 60, START + 60)));
+    }
+
+    #[test]
+    fn says_when_the_power_is_still_gone() {
+        let mut notes = notes(0, 10);
+        notes.note_power(&plugged_in(false), START + 5);
+        let now = START + 10 * MINUTE;
+        let text = summarise(&notes, &plugged_in(false), now, LONG_AGO).unwrap();
+        assert!(text.contains("and still is"), "{text}");
     }
 
     #[test]
     fn reports_even_a_quick_restart() {
-        let text = describe(50_000, 50_050, 50_020).unwrap();
-        assert!(text.contains("Offline for 1m"), "{text}");
+        // One check without the router is normal while Wi-Fi connects.
+        let text = summary(&notes(0, 1), 1, START + 20);
+        assert!(text.contains("off or restarting"), "{text}");
     }
 
     #[test]
-    fn an_unknown_start_time_does_not_count_as_a_restart() {
-        assert_eq!(describe(50_000, 50_030, i64::MAX), None);
+    fn without_a_battery_a_power_failure_stays_possible() {
+        let now = START + 10 * MINUTE;
+        let text = summarise(&notes(0, 0), &Power::default(), now, START + 60).unwrap();
+        assert!(text.contains("a restart or a power failure"), "{text}");
     }
 
     #[test]
-    fn saves_the_time() {
+    fn tells_about_the_charger_once_each_way() {
+        let mut notes = notes(0, 0);
+        notes.note_power(&plugged_in(false), START);
+        notes.note_power(&plugged_in(false), START + 90);
+        let text = power_change(&notes, &plugged_in(false), START + 90).unwrap();
+        assert!(text.contains("lost power"), "{text}");
+
+        notes.said_on_battery = true;
+        assert_eq!(power_change(&notes, &plugged_in(false), START + 95), None);
+        assert_eq!(power_change(&notes, &plugged_in(true), START + 100), None);
+        let text = power_change(&notes, &plugged_in(true), START + 150).unwrap();
+        assert!(text.contains("power again, after 1m"), "{text}");
+
+        notes.said_on_battery = false;
+        assert_eq!(power_change(&notes, &plugged_in(true), START + 200), None);
+    }
+
+    #[test]
+    fn says_nothing_about_a_flicker() {
+        let mut notes = notes(0, 0);
+        notes.note_power(&plugged_in(false), START);
+        assert_eq!(power_change(&notes, &plugged_in(false), START + 10), None);
+        assert_eq!(power_change(&notes, &plugged_in(true), START + 90), None);
+    }
+
+    #[test]
+    fn keeps_its_notes_in_a_file() {
         let folder = tempfile::tempdir().unwrap();
-        let file = folder.path().join("last-online");
-        save(&file, 1).unwrap();
-        save(&file, 2).unwrap();
-        assert_eq!(fs::read_to_string(file).unwrap(), "2");
+        let file = folder.path().join("outage.json");
+        assert!(load(&file).is_none());
+        save(&file, &notes(1, 2)).unwrap();
+        save(&file, &notes(3, 4)).unwrap();
+        let loaded = load(&file).unwrap();
+        assert_eq!((loaded.last_online, loaded.router_silent), (START, 4));
     }
 }

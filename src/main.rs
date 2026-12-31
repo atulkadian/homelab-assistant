@@ -18,10 +18,11 @@ mod reply;
 mod shutdown;
 mod status;
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use anyhow::Context;
 use teloxide::{
+    RequestError,
     prelude::*,
     types::User,
     utils::{
@@ -91,14 +92,18 @@ async fn main() -> anyhow::Result<()> {
     let token = std::env::var("TELOXIDE_TOKEN").context("TELOXIDE_TOKEN is not set")?;
     let bot = Bot::new(token);
 
-    // This also checks the token, so a wrong one fails here with a clear error.
-    bot.set_my_commands(Command::bot_commands())
-        .await
-        .context("could not register the commands with Telegram")?;
-
-    info!("bot started");
-    // Runs next to the bot, so commands work while it waits.
+    // Runs next to everything below, so it also watches while there is no internet.
     tokio::spawn(outage::watch(bot.clone(), config.clone()));
+
+    // This also checks the token, so a wrong one fails here with a clear error.
+    while let Err(err) = bot.set_my_commands(Command::bot_commands()).await {
+        if !matches!(err, RequestError::Network(_)) {
+            return Err(err).context("could not register the commands with Telegram");
+        }
+        warn!("could not reach Telegram, trying again in 15 seconds");
+        tokio::time::sleep(Duration::from_secs(15)).await;
+    }
+    info!("bot started");
 
     Dispatcher::builder(bot, handler())
         .dependencies(dptree::deps![config])

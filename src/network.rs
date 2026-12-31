@@ -16,7 +16,7 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
 
 pub async fn read() -> anyhow::Result<String> {
-    let route = read_file("/proc/net/route").and_then(|text| parse_route(&text));
+    let route = read_route();
     let router = route.as_ref().map(|route| route.router);
 
     // `join!` runs these at the same time and waits for all of them.
@@ -41,11 +41,23 @@ pub async fn read() -> anyhow::Result<String> {
     Ok(text)
 }
 
+/// False as well when the machine isn't connected to a network at all.
+pub async fn router_answers() -> bool {
+    let router = read_route().map(|route| route.router);
+    ping(router)
+        .await
+        .is_some_and(|ping| ping.average_ms.is_some())
+}
+
 /// Where traffic to the internet goes.
 #[derive(Debug, PartialEq)]
 struct Route {
     interface: String,
     router: Ipv4Addr,
+}
+
+fn read_route() -> Option<Route> {
+    parse_route(&read_file("/proc/net/route")?)
 }
 
 /// Finds the default route in /proc/net/route, the one with destination 0.
