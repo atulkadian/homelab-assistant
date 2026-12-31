@@ -11,11 +11,11 @@ mod docker;
 mod helper;
 mod logs;
 mod network;
+mod outage;
 mod power;
 mod redact;
 mod reply;
 mod shutdown;
-mod startup;
 mod status;
 
 use std::sync::Arc;
@@ -82,7 +82,8 @@ async fn main() -> anyhow::Result<()> {
 
     let config_path = std::env::var("HOMELAB_ASSISTANT_CONFIG")
         .unwrap_or_else(|_| DEFAULT_CONFIG_PATH.to_string());
-    let config = Config::load(&config_path)?;
+    // Arc lets every part of the bot share one copy of the settings.
+    let config = Arc::new(Config::load(&config_path)?);
     if config.allowed_users.is_empty() {
         warn!("allowed_users is empty: message the bot, then copy your ID from this log");
     }
@@ -96,11 +97,11 @@ async fn main() -> anyhow::Result<()> {
         .context("could not register the commands with Telegram")?;
 
     info!("bot started");
-    startup::announce(&bot, &config).await;
+    // Runs next to the bot, so commands work while it waits.
+    tokio::spawn(outage::watch(bot.clone(), config.clone()));
 
     Dispatcher::builder(bot, handler())
-        // Arc lets every message share one copy of the settings.
-        .dependencies(dptree::deps![Arc::new(config)])
+        .dependencies(dptree::deps![config])
         .enable_ctrlc_handler()
         .build()
         .dispatch()

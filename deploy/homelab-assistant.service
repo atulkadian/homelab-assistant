@@ -11,9 +11,8 @@ ExecStart=/usr/local/bin/homelab-assistant
 # and "-" carries on if this machine doesn't have the file.
 ExecStartPre=+-/bin/sh -c 'f=/sys/class/powercap/intel-rapl:0/energy_uj; chgrp homelab-assistant $f && chmod g+r $f'
 EnvironmentFile=/etc/homelab-assistant/token.env
-# Lets the bot remember that it has announced this start of the server.
-RuntimeDirectory=homelab-assistant
-RuntimeDirectoryPreserve=yes
+# Where the bot keeps the time it was last online, to report outages.
+StateDirectory=homelab-assistant
 Restart=always
 RestartSec=15
 # The bot finishes its current reply when it gets this signal.

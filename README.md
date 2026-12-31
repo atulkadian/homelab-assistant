@@ -29,7 +29,7 @@ Storage 2
 | `/server` | Reconnects Wi-Fi, reloads its driver, or restarts the server |
 | `/shutdown my-server` | Shuts down the server named `my-server` after 30 seconds, unless you cancel |
 
-The last three are off until you turn them on in the settings. The bot also messages you when the server starts.
+The last three are off until you turn them on in the settings. The bot also messages you when the server is back after it was off or had no internet.
 
 ## Install
 
@@ -57,7 +57,7 @@ You need a Linux server with systemd, `git` and `curl`. The script installs Dock
 
 **Update:** `git pull && ./deploy/install.sh`
 
-**Remove:** `sudo systemctl disable --now homelab-assistant homelab-assistant-apps.socket homelab-assistant-actions.socket`, then delete `/etc/homelab-assistant`.
+**Remove:** `sudo systemctl disable --now homelab-assistant homelab-assistant-apps.socket homelab-assistant-actions.socket`, then delete `/etc/homelab-assistant` and `/var/lib/homelab-assistant`.
 
 ## Doppler (optional)
 
