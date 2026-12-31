@@ -3,18 +3,12 @@
 //! A crashing bot can't send anything. So it writes the reason to a file, and
 //! sends it after systemd has started the bot again.
 
-use std::{
-    fs,
-    path::{Path, PathBuf},
-    process,
-    sync::Arc,
-    time::Duration,
-};
+use std::{fs, path::Path, process, sync::Arc, time::Duration};
 
 use teloxide::{RequestError, prelude::*, utils::html::escape};
 use tracing::{error, warn};
 
-use crate::{config::Config, redact::redact, reply};
+use crate::{config::Config, redact::redact, reply, state};
 
 const CHECK_EVERY: Duration = Duration::from_secs(10);
 
@@ -38,7 +32,7 @@ pub fn catch_crashes() {
 
 /// Writes down a problem, to be sent soon.
 pub fn note(problem: &str) {
-    if let Some(folder) = folder()
+    if let Some(folder) = state::folder()
         && let Err(err) = write(&folder, problem)
     {
         error!("could not write down a problem: {err}");
@@ -56,7 +50,7 @@ pub async fn note_error(err: RequestError) {
 
 /// True when the bot starts again after a crash.
 pub fn just_crashed() -> bool {
-    folder().is_some_and(|folder| folder.join("problem").exists())
+    state::folder().is_some_and(|folder| folder.join("problem").exists())
 }
 
 /// Runs for as long as the bot does.
@@ -69,7 +63,9 @@ pub async fn watch(bot: Bot, config: Arc<Config>) {
 
 /// Sends the problem that was written down, if there is one.
 pub async fn report(bot: &Bot, config: &Config) {
-    let Some(folder) = folder() else { return };
+    let Some(folder) = state::folder() else {
+        return;
+    };
     let Some(problem) = next(&folder) else { return };
     let text = format!(
         "⚠️ SERVER\n{}\n\nTo see more, run this on the server:\n\
@@ -80,11 +76,6 @@ pub async fn report(bot: &Bot, config: &Config) {
         Ok(()) => finish(&folder),
         Err(err) => warn!("could not report a problem, trying again soon: {err}"),
     }
-}
-
-/// systemd provides this folder. Without it, the bot isn't running as a service.
-fn folder() -> Option<PathBuf> {
-    std::env::var_os("STATE_DIRECTORY").map(PathBuf::from)
 }
 
 fn write(folder: &Path, problem: &str) -> std::io::Result<()> {

@@ -8,6 +8,7 @@ mod apps;
 mod backups;
 mod config;
 mod docker;
+mod heat;
 mod helper;
 mod logs;
 mod network;
@@ -17,6 +18,7 @@ mod problems;
 mod redact;
 mod reply;
 mod shutdown;
+mod state;
 mod status;
 
 use std::{sync::Arc, time::Duration};
@@ -111,6 +113,7 @@ async fn run() -> anyhow::Result<()> {
     // These run next to everything below, so also while there is no internet.
     tokio::spawn(problems::watch(bot.clone(), config.clone()));
     tokio::spawn(outage::watch(bot.clone(), config.clone()));
+    tokio::spawn(heat::watch(bot.clone(), config.clone()));
 
     // This also checks the token, so a wrong one fails here with a clear error.
     while let Err(err) = bot.set_my_commands(Command::bot_commands()).await {

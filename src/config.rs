@@ -20,6 +20,9 @@ pub struct Config {
     pub allow_actions: bool,
     /// What happens after a shutdown, shown before you do it.
     pub shutdown_note: Option<String>,
+    /// From this temperature on, the server counts as too hot.
+    #[serde(default = "default_hot_celsius")]
+    pub hot_celsius: f32,
     /// Disks to show in /status.
     #[serde(default = "default_disks")]
     pub disks: Vec<Disk>,
@@ -51,6 +54,10 @@ pub struct Backups {
     /// Whether restarting the app makes a backup.
     #[serde(default)]
     pub runs_on_start: bool,
+}
+
+fn default_hot_celsius() -> f32 {
+    90.0
 }
 
 fn default_disks() -> Vec<Disk> {

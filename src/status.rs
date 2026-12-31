@@ -28,9 +28,8 @@ const RESTART_NEEDED_FILE: &str = "/run/reboot-required";
 
 const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
 
-// Above these, /status shows a warning.
+/// Above this, /status shows a warning.
 const FULL_PERCENT: f64 = 90.0;
-const HOT_CELSIUS: f32 = 85.0;
 
 #[derive(Debug)]
 pub struct Status {
@@ -44,6 +43,8 @@ pub struct Status {
     memory: Usage,
     swap: Usage,
     hottest: Option<Sensor>,
+    /// From here on, it counts as too hot.
+    hot_celsius: f32,
     disks: Vec<DiskUsage>,
     power: Power,
     cpu_watts: Option<f64>,
@@ -70,9 +71,9 @@ impl Usage {
 }
 
 #[derive(Debug)]
-struct Sensor {
-    name: String,
-    celsius: f32,
+pub struct Sensor {
+    pub name: String,
+    pub celsius: f32,
 }
 
 #[derive(Debug)]
@@ -85,14 +86,14 @@ struct DiskUsage {
 pub async fn read(config: Arc<Config>) -> anyhow::Result<Status> {
     // Reading files and sleeping would hold up the other async tasks,
     // so it happens on a separate thread.
-    let reading = tokio::task::spawn_blocking(move || read_blocking(&config.disks));
+    let reading = tokio::task::spawn_blocking(move || read_blocking(&config));
     tokio::time::timeout(TIMEOUT, reading)
         .await
         .context("no answer after 10 seconds, a disk may be failing")?
         .context("the reading crashed")?
 }
 
-fn read_blocking(disks: &[Disk]) -> anyhow::Result<Status> {
+fn read_blocking(config: &Config) -> anyhow::Result<Status> {
     let mut system = System::new()?;
     system.refresh_memory();
 
@@ -125,7 +126,8 @@ fn read_blocking(disks: &[Disk]) -> anyhow::Result<Status> {
             total: system.total_swap(),
         },
         hottest: hottest_sensor(),
-        disks: disk_usage(disks)?,
+        hot_celsius: config.hot_celsius,
+        disks: disk_usage(&config.disks)?,
         power: power::read(Path::new(power::POWER_SUPPLY_DIR)),
         cpu_watts: cpu_watts(joules_before, joules_after, seconds),
     })
@@ -137,7 +139,7 @@ fn cpu_watts(joules_before: Option<f64>, joules_after: Option<f64>, seconds: f64
     (joules >= 0.0).then_some(joules / seconds)
 }
 
-fn hottest_sensor() -> Option<Sensor> {
+pub fn hottest_sensor() -> Option<Sensor> {
     let components = Components::new_with_refreshed_list().ok()?;
     components
         .iter()
@@ -193,7 +195,7 @@ impl Status {
             problems.push("Memory is almost full".to_string());
         }
         if let Some(sensor) = &self.hottest
-            && sensor.celsius >= HOT_CELSIUS
+            && sensor.celsius >= self.hot_celsius
         {
             problems.push(format!("Running hot, {:.0}°C", sensor.celsius));
         }
@@ -356,6 +358,7 @@ mod tests {
             load: 0.42,
             memory: usage(3, 8),
             swap: usage(0, 4),
+            hot_celsius: 90.0,
             hottest: Some(Sensor {
                 name: "cpu".to_string(),
                 celsius: 51.6,

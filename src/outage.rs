@@ -5,9 +5,8 @@
 //! when it last reached Telegram, when the server ran on battery, and whether
 //! the router answered. When the connection returns, it sums them up.
 
-use std::{fs, path::Path, sync::Arc, time::Duration};
+use std::{path::Path, sync::Arc, time::Duration};
 
-use anyhow::Context;
 use chrono::{Local, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 use teloxide::prelude::*;
@@ -16,9 +15,10 @@ use tracing::{info, warn};
 use crate::{
     actions,
     config::Config,
+    heat::{self, LastHot},
     network,
     power::{self, Power},
-    reply,
+    reply, state,
     status::format_duration,
 };
 
@@ -42,6 +42,9 @@ const ENOUGH_CHECKS: u32 = 4;
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 struct Notes {
     last_online: i64,
+    /// The bot's last check, whether or not it was online.
+    #[serde(default)] // missing in files from older versions
+    last_running: i64,
     /// The first and last time that the server was seen on battery.
     on_battery: Option<(i64, i64)>,
     /// Checks during this outage in which the router did or didn't answer.
@@ -73,13 +76,12 @@ impl Notes {
 
 /// Runs for as long as the bot does.
 pub async fn watch(bot: Bot, config: Arc<Config>) {
-    // systemd provides this folder, and keeps it when the server restarts.
-    let Some(folder) = std::env::var_os("STATE_DIRECTORY") else {
-        return; // not running as a service
+    let Some(folder) = state::folder() else {
+        return;
     };
-    let file = Path::new(&folder).join("outage.json");
+    let file = folder.join("outage.json");
     // There is no file the first time, and then there is nothing to report.
-    let mut notes = load(&file).unwrap_or_else(|| Notes {
+    let mut notes = state::load(&file).unwrap_or_else(|| Notes {
         last_online: Utc::now().timestamp(),
         ..Notes::default()
     });
@@ -88,7 +90,8 @@ pub async fn watch(bot: Bot, config: Arc<Config>) {
         if let Err(err) = check_connection(&bot, &config, &mut notes).await {
             warn!("could not send an alert, trying again soon: {err}");
         }
-        if let Err(err) = save(&file, &notes) {
+        notes.last_running = Utc::now().timestamp();
+        if let Err(err) = state::save(&file, &notes) {
             warn!("could not save the notes about outages: {err:#}");
         }
         for _ in 0..POWER_CHECKS {
@@ -113,7 +116,7 @@ async fn check_connection(bot: &Bot, config: &Config, notes: &mut Notes) -> Resp
     }
 
     let now = Utc::now().timestamp();
-    if let Some(text) = summarise(notes, &power, now, actions::boot_time()) {
+    if let Some(text) = summarise(notes, &power, heat::last_hot(), now, actions::boot_time()) {
         info!("back after {} seconds: {notes:?}", now - notes.last_online);
         reply::tell_everyone(bot, config, &text).await?;
         // This message says how the power is now, so it needs no other one.
@@ -133,17 +136,6 @@ async fn check_connection(bot: &Bot, config: &Config, notes: &mut Notes) -> Resp
 
 fn read_power() -> Power {
     power::read(Path::new(power::POWER_SUPPLY_DIR))
-}
-
-fn load(file: &Path) -> Option<Notes> {
-    serde_json::from_str(&fs::read_to_string(file).ok()?).ok()
-}
-
-/// Writes a new file and then swaps it in, so a power cut can't leave half a file.
-fn save(file: &Path, notes: &Notes) -> anyhow::Result<()> {
-    let new_file = file.with_extension("new");
-    fs::write(&new_file, serde_json::to_string(notes)?)?;
-    fs::rename(&new_file, file).context("could not replace the old file")
 }
 
 /// The message when the server goes on battery or gets power again. This looks at
@@ -170,7 +162,13 @@ fn power_change(notes: &Notes, power: &Power, now: i64) -> Option<String> {
 }
 
 /// The message about an outage, or `None` if there was none.
-fn summarise(notes: &Notes, power: &Power, now: i64, boot_time: i64) -> Option<String> {
+fn summarise(
+    notes: &Notes,
+    power: &Power,
+    last_hot: Option<LastHot>,
+    now: i64,
+    boot_time: i64,
+) -> Option<String> {
     let start = notes.last_online;
     let restarted = boot_time > start && boot_time <= now;
     if !restarted && now - start < SHORTEST_OUTAGE {
@@ -183,7 +181,16 @@ fn summarise(notes: &Notes, power: &Power, now: i64, boot_time: i64) -> Option<S
         clock(start, now),
         clock(now, now)
     );
-    text += &likely_cause(notes, power, now, restarted);
+    // Too hot until the end, and then a new start.
+    let shut_off_by_heat = last_hot
+        .filter(|hot| restarted && hot.time < boot_time && hot.time >= notes.last_running - 120);
+    text += &match shut_off_by_heat {
+        Some(hot) => format!(
+            "🔥 Likely cause: <b>overheating</b>\nIt was {:.0}°C just before the server went off.",
+            hot.celsius
+        ),
+        None => likely_cause(notes, power, now, restarted),
+    };
     text += &if restarted {
         format!("\nThe server started at {}.", clock(boot_time, now))
     } else {
@@ -275,6 +282,7 @@ mod tests {
     fn notes(router_answered: u32, router_silent: u32) -> Notes {
         Notes {
             last_online: START,
+            last_running: START,
             on_battery: None,
             router_answered,
             router_silent,
@@ -284,12 +292,12 @@ mod tests {
 
     fn summary(notes: &Notes, minutes: i64, boot_time: i64) -> String {
         let now = START + minutes * MINUTE;
-        summarise(notes, &plugged_in(true), now, boot_time).unwrap()
+        summarise(notes, &plugged_in(true), None, now, boot_time).unwrap()
     }
 
     #[test]
     fn says_nothing_about_a_short_gap() {
-        let text = summarise(&notes(0, 1), &plugged_in(true), START + 60, LONG_AGO);
+        let text = summarise(&notes(0, 1), &plugged_in(true), None, START + 60, LONG_AGO);
         assert_eq!(text, None);
     }
 
@@ -349,7 +357,7 @@ mod tests {
         let mut notes = notes(0, 10);
         notes.note_power(&plugged_in(false), START + 5);
         let now = START + 10 * MINUTE;
-        let text = summarise(&notes, &plugged_in(false), now, LONG_AGO).unwrap();
+        let text = summarise(&notes, &plugged_in(false), None, now, LONG_AGO).unwrap();
         assert!(text.contains("and still is"), "{text}");
     }
 
@@ -361,6 +369,44 @@ mod tests {
     }
 
     #[test]
+    fn recognises_overheating() {
+        let hot = |time| {
+            let hot = LastHot {
+                time,
+                celsius: 96.0,
+            };
+            let now = START + 60 * MINUTE;
+            let boot_time = START + 58 * MINUTE;
+            summarise(&notes(0, 1), &plugged_in(true), Some(hot), now, boot_time).unwrap()
+        };
+        let text = hot(START - 5);
+        assert!(text.contains("overheating"), "{text}");
+        assert!(text.contains("96°C just before"), "{text}");
+        // It had cooled down before the server went off.
+        assert!(!hot(START - 10 * MINUTE).contains("overheating"));
+        // It got hot after the server came back.
+        assert!(!hot(START + 59 * MINUTE).contains("overheating"));
+    }
+
+    #[test]
+    fn heat_is_not_the_cause_while_the_server_stays_on() {
+        let hot = LastHot {
+            time: START,
+            celsius: 96.0,
+        };
+        let now = START + 60 * MINUTE;
+        let text = summarise(&notes(0, 90), &plugged_in(true), Some(hot), now, LONG_AGO).unwrap();
+        assert!(!text.contains("overheating"), "{text}");
+    }
+
+    #[test]
+    fn reads_notes_from_an_older_version() {
+        let old = r#"{"last_online":1,"on_battery":[2,3],"router_answered":0,"router_silent":0,"said_on_battery":false}"#;
+        let notes: Notes = serde_json::from_str(old).unwrap();
+        assert_eq!((notes.last_online, notes.last_running), (1, 0));
+    }
+
+    #[test]
     fn recognises_that_only_the_bot_was_off() {
         let text = summary(&notes(0, 0), 30, LONG_AGO);
         assert!(text.contains("the bot wasn't running"), "{text}");
@@ -369,7 +415,7 @@ mod tests {
     #[test]
     fn without_a_battery_a_power_failure_stays_possible() {
         let now = START + 10 * MINUTE;
-        let text = summarise(&notes(0, 0), &Power::default(), now, START + 60).unwrap();
+        let text = summarise(&notes(0, 0), &Power::default(), None, now, START + 60).unwrap();
         assert!(text.contains("a restart or a power failure"), "{text}");
     }
 
@@ -397,16 +443,5 @@ mod tests {
         notes.note_power(&plugged_in(false), START);
         assert_eq!(power_change(&notes, &plugged_in(false), START + 10), None);
         assert_eq!(power_change(&notes, &plugged_in(true), START + 90), None);
-    }
-
-    #[test]
-    fn keeps_its_notes_in_a_file() {
-        let folder = tempfile::tempdir().unwrap();
-        let file = folder.path().join("outage.json");
-        assert!(load(&file).is_none());
-        save(&file, &notes(1, 2)).unwrap();
-        save(&file, &notes(3, 4)).unwrap();
-        let loaded = load(&file).unwrap();
-        assert_eq!((loaded.last_online, loaded.router_silent), (START, 4));
     }
 }
