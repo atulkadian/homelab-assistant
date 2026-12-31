@@ -29,7 +29,7 @@ Storage 2
 | `/server` | Reconnects Wi-Fi, reloads its driver, or restarts the server |
 | `/shutdown my-server` | Shuts down the server named `my-server` after 30 seconds, unless you cancel |
 
-The last three are off until you turn them on in the settings. After an outage, the bot tells you how long it lasted and whether the cause was the power, the router or the internet. On a laptop, it also tells you when the charger loses power and when it's back.
+The last three are off until you turn them on in the settings. After an outage, the bot tells you how long it lasted and whether the cause was the power, the router or the internet. On a laptop, it also tells you when the charger loses power and when it's back. If the bot crashes, it starts again and sends you the reason.
 
 ## Install
 

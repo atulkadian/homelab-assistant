@@ -3,14 +3,18 @@
 
 use std::time::Duration;
 
+use sysinfo::System;
 use teloxide::{
     ApiError, RequestError,
     payloads::{EditMessageTextSetters, SendMessageSetters},
     prelude::*,
     requests::Output,
     types::{InlineKeyboardButton, InlineKeyboardMarkup, MessageId, ParseMode},
+    utils::html::escape,
 };
 use tracing::warn;
+
+use crate::config::Config;
 
 /// How long to wait before each new try when Telegram can't be reached.
 /// Long enough for Wi-Fi to come back after the bot has reset it.
@@ -44,6 +48,25 @@ pub async fn send(bot: &Bot, chat_id: ChatId, reply: Reply) -> ResponseResult<Me
     // Only when the connection was never made. After that, Telegram may already
     // have the message, and trying again could send it twice.
     with_retries(request, |err| err.is_connect()).await
+}
+
+/// Sends a message that nobody asked for to every allowed user.
+/// `text` is HTML, with `SERVER` where the name of the server goes.
+pub async fn tell_everyone(bot: &Bot, config: &Config, text: &str) -> ResponseResult<()> {
+    let host_name = System::host_name().unwrap_or_else(|_| "The server".to_string());
+    let text = text.replace("SERVER", &format!("<b>{}</b>", escape(&host_name)));
+    for user in &config.allowed_users {
+        // In a private chat, the chat has the same ID as the person.
+        let chat_id = ChatId(*user as i64);
+        match send(bot, chat_id, text.clone().into()).await {
+            // Someone who never wrote to the bot can't get messages from it.
+            Err(RequestError::Api(err)) => warn!("could not tell {user}: {err}"),
+            result => {
+                result?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Replaces a message that the bot sent earlier, and its buttons.

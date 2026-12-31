@@ -13,6 +13,7 @@ mod logs;
 mod network;
 mod outage;
 mod power;
+mod problems;
 mod redact;
 mod reply;
 mod shutdown;
@@ -30,6 +31,7 @@ use teloxide::{
         html::escape,
     },
 };
+use tokio::time::timeout;
 use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
 
@@ -78,6 +80,15 @@ fn rest_of_message(text: String) -> Result<(String,), ParseError> {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    problems::catch_crashes();
+    let result = run().await;
+    if let Err(err) = &result {
+        problems::note(&format!("The bot stopped: {err:#}"));
+    }
+    result
+}
+
+async fn run() -> anyhow::Result<()> {
     let log_filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
     tracing_subscriber::fmt().with_env_filter(log_filter).init();
 
@@ -92,7 +103,13 @@ async fn main() -> anyhow::Result<()> {
     let token = std::env::var("TELOXIDE_TOKEN").context("TELOXIDE_TOKEN is not set")?;
     let bot = Bot::new(token);
 
-    // Runs next to everything below, so it also watches while there is no internet.
+    let just_crashed = problems::just_crashed();
+    // First, in case the bot crashed at start and is about to do it again. The
+    // limit is for when there is no internet.
+    let _ = timeout(Duration::from_secs(20), problems::report(&bot, &config)).await;
+
+    // These run next to everything below, so also while there is no internet.
+    tokio::spawn(problems::watch(bot.clone(), config.clone()));
     tokio::spawn(outage::watch(bot.clone(), config.clone()));
 
     // This also checks the token, so a wrong one fails here with a clear error.
@@ -103,10 +120,17 @@ async fn main() -> anyhow::Result<()> {
         warn!("could not reach Telegram, trying again in 15 seconds");
         tokio::time::sleep(Duration::from_secs(15)).await;
     }
+    if just_crashed {
+        // Telegram sends a message again if the bot crashed while answering it.
+        // Without this, one bad message could crash the bot forever.
+        warn!("dropping waiting messages, because the bot crashed");
+        bot.delete_webhook().drop_pending_updates(true).await?;
+    }
     info!("bot started");
 
     Dispatcher::builder(bot, handler())
         .dependencies(dptree::deps![config])
+        .error_handler(Arc::new(problems::note_error))
         .enable_ctrlc_handler()
         .build()
         .dispatch()

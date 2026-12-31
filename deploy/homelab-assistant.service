@@ -11,8 +11,11 @@ ExecStart=/usr/local/bin/homelab-assistant
 # and "-" carries on if this machine doesn't have the file.
 ExecStartPre=+-/bin/sh -c 'f=/sys/class/powercap/intel-rapl:0/energy_uj; chgrp homelab-assistant $f && chmod g+r $f'
 EnvironmentFile=/etc/homelab-assistant/token.env
-# Where the bot keeps what it saw during an outage, to report it later.
+# Where the bot keeps what it has to report later, about outages and crashes.
 StateDirectory=homelab-assistant
+# If the bot was stopped by something else, such as a lack of memory, it couldn't
+# write down the reason. This does it instead.
+ExecStopPost=-/bin/sh -c 'f=$$STATE_DIRECTORY/problem; [ $$SERVICE_RESULT = success ] || [ -e $$f ] || echo "The bot stopped unexpectedly: $$SERVICE_RESULT" >$$f'
 Restart=always
 RestartSec=15
 # The bot finishes its current reply when it gets this signal.

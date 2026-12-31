@@ -10,8 +10,7 @@ use std::{fs, path::Path, sync::Arc, time::Duration};
 use anyhow::Context;
 use chrono::{Local, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
-use sysinfo::System;
-use teloxide::{RequestError, prelude::*, utils::html::escape};
+use teloxide::prelude::*;
 use tracing::{info, warn};
 
 use crate::{
@@ -116,7 +115,7 @@ async fn check_connection(bot: &Bot, config: &Config, notes: &mut Notes) -> Resp
     let now = Utc::now().timestamp();
     if let Some(text) = summarise(notes, &power, now, actions::boot_time()) {
         info!("back after {} seconds: {notes:?}", now - notes.last_online);
-        tell_everyone(bot, config, &text).await?;
+        reply::tell_everyone(bot, config, &text).await?;
         // This message says how the power is now, so it needs no other one.
         notes.said_on_battery = power.plugged_in == Some(false);
     }
@@ -126,7 +125,7 @@ async fn check_connection(bot: &Bot, config: &Config, notes: &mut Notes) -> Resp
     notes.router_silent = 0;
 
     if let Some(text) = power_change(notes, &power, now) {
-        tell_everyone(bot, config, &text).await?;
+        reply::tell_everyone(bot, config, &text).await?;
         notes.said_on_battery = !notes.said_on_battery;
     }
     Ok(())
@@ -145,24 +144,6 @@ fn save(file: &Path, notes: &Notes) -> anyhow::Result<()> {
     let new_file = file.with_extension("new");
     fs::write(&new_file, serde_json::to_string(notes)?)?;
     fs::rename(&new_file, file).context("could not replace the old file")
-}
-
-/// `text` is HTML, with `SERVER` where the name of the server goes.
-async fn tell_everyone(bot: &Bot, config: &Config, text: &str) -> ResponseResult<()> {
-    let host_name = System::host_name().unwrap_or_else(|_| "The server".to_string());
-    let text = text.replace("SERVER", &format!("<b>{}</b>", escape(&host_name)));
-    for user in &config.allowed_users {
-        // In a private chat, the chat has the same ID as the person.
-        let chat_id = ChatId(*user as i64);
-        match reply::send(bot, chat_id, text.clone().into()).await {
-            // Someone who never wrote to the bot can't get messages from it.
-            Err(RequestError::Api(err)) => warn!("could not tell {user}: {err}"),
-            result => {
-                result?;
-            }
-        }
-    }
-    Ok(())
 }
 
 /// The message when the server goes on battery or gets power again. This looks at
@@ -236,6 +217,10 @@ fn likely_cause(notes: &Notes, power: &Power, now: i64, restarted: bool) -> Stri
     }
 
     let checks = notes.router_answered + notes.router_silent;
+    if !restarted && checks == 0 {
+        // The server was on, but nothing was checked.
+        return "🤖 Likely cause: <b>the bot wasn't running</b>".to_string();
+    }
     if restarted && checks < ENOUGH_CHECKS {
         return match power.plugged_in {
             Some(_) => {
@@ -373,6 +358,12 @@ mod tests {
         // One check without the router is normal while Wi-Fi connects.
         let text = summary(&notes(0, 1), 1, START + 20);
         assert!(text.contains("off or restarting"), "{text}");
+    }
+
+    #[test]
+    fn recognises_that_only_the_bot_was_off() {
+        let text = summary(&notes(0, 0), 30, LONG_AGO);
+        assert!(text.contains("the bot wasn't running"), "{text}");
     }
 
     #[test]
